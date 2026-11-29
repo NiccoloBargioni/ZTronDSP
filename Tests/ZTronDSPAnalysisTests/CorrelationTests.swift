@@ -192,7 +192,7 @@ struct CorrelationTests {
     @Test func theTransformOfAnAutocorrelationPadsByRule() throws {
         // At least frame + lags − 1 points, so that nothing wraps round (§6.7).
         #expect(WienerKhinchin.transformLength(frame: 384, lagCount: 384) == 768 && WienerKhinchin.transformLength(frame: 2_048, lagCount: 1_025) == 3_072)
-        #expect(WienerKhinchin.transformLength(frame: 1, lagCount: 1) == 16)
+        #expect(WienerKhinchin.transformLength(frame: 1, lagCount: 1) == 2)
         let transform = try WienerKhinchin(frame: 100, lagCount: 130)
         #expect(transform.length == 240 && transform.frame == 100 && transform.lagCount == 130, "229 points, padded to the next fast length")
         // A frame of ones: r[l] = frame − l, and exactly 0 past the frame.

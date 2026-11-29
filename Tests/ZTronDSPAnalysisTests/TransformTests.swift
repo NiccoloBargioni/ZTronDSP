@@ -32,7 +32,7 @@ struct TransformTests {
 
     // MARK: Parity with the definition (§6.1)
 
-    @Test(arguments: [16, 32, 48, 64])
+    @Test(arguments: [2, 4, 8, 16, 32, 48, 64])
     func theForwardTransformIsTheUnscaledDFT(length: Int) throws {
         let signal = TestSignal.whiteNoise(count: length, seed: UInt64(length), amplitude: 0.8)
         let expected = naiveDFT(signal.map(Double.init))
@@ -67,7 +67,7 @@ struct TransformTests {
         expectClose(back, signal, .relativeToMaximum(1e-5))
     }
 
-    @Test(arguments: [16, 240, 4_096])
+    @Test(arguments: [2, 4, 8, 16, 240, 4_096])
     func theInverseUndoesTheForwardTransform(length: Int) throws {
         let signal = TestSignal.gaussianNoise(count: length, seed: 9, standardDeviation: 0.3)
         let spectrum = try transform(signal)
@@ -87,12 +87,12 @@ struct TransformTests {
 
     @Test func lengthsAreAdmittedByArithmeticOnly() {
         let backend = VDSPFFTBackend()
-        #expect([16, 32, 48, 80, 96, 240, 1_024, 3_072, 3_840, 65_536].allSatisfy { backend.supports(length: $0) })
-        #expect([0, 1, 8, 12, 18, 24, 26, 30, 40, 100, 1_000, 2_047, 4_097].allSatisfy { !backend.supports(length: $0) })
+        #expect([2, 4, 8, 16, 32, 48, 80, 96, 240, 1_024, 3_072, 3_840, 65_536].allSatisfy { backend.supports(length: $0) })
+        #expect([0, 1, 3, 6, 10, 12, 18, 24, 26, 30, 40, 100, 1_000, 2_047, 4_097].allSatisfy { !backend.supports(length: $0) })
         #expect(VDSPFFTBackend() == .vDSP && AnyStrategy(VDSPFFTBackend()) == AnyStrategy(VDSPFFTBackend.vDSP))
     }
 
-    @Test(arguments: [-4, 0, 1, 8, 18, 26, 30, 40, 1_000, 2_047])
+    @Test(arguments: [-4, 0, 1, 6, 10, 18, 26, 30, 40, 1_000, 2_047])
     func anIllegalLengthIsATypedErrorAndNoSetupIsCreatedForIt(length: Int) {
         let observed = Observed()
         TransformSetup.$observer.withValue({ _, length in observed.note(length) }) {
@@ -125,7 +125,10 @@ struct TransformTests {
         expectClose(spectrum.imaginary, expected.imaginary, .relativeToMaximum(1e-13))
         expectClose(try DSP.inverseRealDFT(real: spectrum.real, imaginary: spectrum.imaginary), signal, .relativeToMaximum(1e-14))
         #expect(throws: DSPError.self) { _ = try DSP.inverseRealDFT(real: [1, 2, 3], imaginary: [0, 0]) }
-        #expect(throws: DSPError.self) { _ = try DSP.inverseRealDFT(real: [1, 2, 3], imaginary: [0, 0, 0]) }
+        #expect(throws: DSPError.self) { _ = try DSP.inverseRealDFT(real: [1, 2, 3, 4, 5, 6], imaginary: [0, 0, 0, 0, 0, 0]) }
+        let four = [1.0, -2, 0.5, 3]
+        let small = try DSP.realDFT(four)
+        expectClose(try DSP.inverseRealDFT(real: small.real, imaginary: small.imaginary), four, .relativeToMaximum(1e-14))
     }
 
     // MARK: The real-time audit (RT-7)

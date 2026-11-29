@@ -89,7 +89,7 @@ struct ResponseValueTests {
         #expect(try relative.design(sampleRate: 44_100) == LowPass(.butterworth, cutoff: .hertz(5_512.5), order: 4).design(sampleRate: 44_100))
         #expect(try LowPass(.butterworth, cutoff: .midiNote(69), order: 2).design(sampleRate: rate).iir?.response == .lowPass(cutoff: 440))
         #expect(try BandPass(.butterworth, from: .normalized(0.01), to: .radiansPerSample(0.5), order: 2).design(sampleRate: rate).iir?.response
-            == .bandPass(from: 480, to: 0.5 / (2 * .pi) * 48_000))
+            == .bandPass(from: 480, to: 3_819.718_634_205_488))
         // What depends on the rate, as an element of a system.
         #expect(LowPass(.butterworth, cutoff: .hertz(1_000), order: 4).dependsOnSampleRate)
         #expect(!relative.dependsOnSampleRate)

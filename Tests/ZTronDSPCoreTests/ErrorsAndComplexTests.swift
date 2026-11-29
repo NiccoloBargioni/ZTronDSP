@@ -31,11 +31,29 @@ struct DSPErrorTests {
         #expect(descriptions.count == 14)
         #expect(Set(descriptions).count == 14, "each case reads differently")
         #expect(descriptions.allSatisfy { !$0.isEmpty })
-        #expect(descriptions[0] == "Invalid parameter bands: 128 bands on a 256-point frame (at Tap[3] › MelScale[2])")
-        #expect(descriptions[1] == "MelScale cannot follow a signal of the domain linear-frequency spectrum in decibels (at Tap[3] › MelScale[2])")
-        #expect(descriptions[3].contains("1.02"))
-        #expect(descriptions[4].contains("dhseqr") && descriptions[4].contains("3"))
-        #expect(descriptions[12].contains("5000000") && descriptions[12].contains("4000000"))
+        #expect(descriptions == [
+            "Invalid parameter bands: 128 bands on a 256-point frame (at Tap[3] › MelScale[2])",
+            "MelScale cannot follow a signal of the domain linear-frequency spectrum in decibels (at Tap[3] › MelScale[2])",
+            "Unsupported configuration: degree 600",
+            "Unstable design: the largest pole radius is 1.02, which is not below 1",
+            "Numerical failure in dhseqr (info 3)",
+            "Microphone access was denied",
+            "The audio session could not be configured: category playback",
+            "The source is unavailable: no input",
+            "The backend is unavailable: no Metal device",
+            "Could not allocate a DFT setup",
+            "The sink HeatmapFeed already has a writer",
+            "The session is detached",
+            "The export holds 5000000 elements; the limit is 4000000",
+            "The work was cancelled",
+        ])
+    }
+
+    /// An app's `localizedDescription` reads as the description does (A-12).
+    @Test func theLocalizedDescriptionIsTheDescription() {
+        for error in everyCase {
+            #expect((error as any Error).localizedDescription == error.description, "\(error)")
+        }
     }
 
     @Test func errorsRaisedByAStageCarryItsPath() {
@@ -177,5 +195,37 @@ struct ComplexTests {
         #expect(Complex(1, 2).description == "1.0 + 2.0j")
         #expect(Complex(1, -2).description == "1.0 - 2.0j")
         #expect(Set([Complex(1, 2), Complex(1, 2), Complex(2, 1)]).count == 2)
+    }
+
+    /// Every `Int` is an exponent, `Int.min` included (A-14, B-3).
+    @Test func aPowerOfTheSmallestIntegerIsComputedWithoutATrap() {
+        #expect(Complex.pow(.one, .min) == .one)
+        #expect(Complex.pow(Complex(-1, 0), .min) == .one)
+        #expect(Complex.pow(.i, .min) == .one)
+        #expect(Complex.pow(Complex(2, 0), .min).magnitude == 0)
+        #expect(Complex.pow(Complex(2, 0), -1_100).magnitude == 0)
+        #expect(!Complex.pow(.zero, .min).isFinite)
+        #expect(!Complex.pow(Complex(0.5, 0), .min).isFinite)
+        #expect(Complex.pow(.zero, 0) == .one)
+        #expect(Complex.pow(Complex(1, 1), -3) == Complex(-0.25, -0.25), "exactly")
+    }
+
+    /// The results that are not finite are the ones the documentation states (A-15).
+    @Test func theNonFiniteResultsAreTheDocumentedOnes() {
+        let one = Complex.one / .zero
+        #expect(one.real == .infinity && one.imaginary.isNaN, "\(one)")
+        let i = Complex(0, 1) / .zero
+        #expect(i.real.isNaN && i.imaginary == .infinity, "\(i)")
+        let reciprocal = Complex.zero.reciprocal
+        #expect(reciprocal.real == .infinity && reciprocal.imaginary.isNaN, "\(reciprocal)")
+        #expect(Complex(-0.0, 0).reciprocal.real == -.infinity, "the infinity has the sign of the real zero")
+        #expect(Complex(1, 1) / Complex(1e-320, 1e-320) == Complex(.infinity, 0), "a quotient beyond Double")
+        #expect(Complex.log(.zero) == Complex(-.infinity, 0))
+        let large = Complex.exp(Complex(1_000, 0))
+        #expect(large.real == .infinity && large.imaginary.isNaN, "\(large)")
+        #expect(Complex.exp(Complex(-1_000, 0)) == .zero)
+        let power = Complex.pow(.zero, -1)
+        #expect(power.real.isNaN && power.imaginary.isNaN, "\(power)")
+        #expect(Complex.pow(Complex(2, 2), -2_000).magnitude == 0, "a power too small for Double is zero")
     }
 }

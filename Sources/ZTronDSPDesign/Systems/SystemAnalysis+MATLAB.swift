@@ -94,7 +94,7 @@ extension SystemAnalysis: MATLABExportable {
         }
 
         let rows = impulse == nil ? 2 : 3
-        script = script.subplot(rows, 2, 1)
+        script = try script.subplot(rows, 2, 1)
             .plot("real(z)", "imag(z)", style: "o")
             .hold(true)
             .plot("real(p)", "imag(p)", style: "x")
@@ -102,19 +102,19 @@ extension SystemAnalysis: MATLABExportable {
             script = script.plot("cos(linspace(0, 2 * pi, 361))", "sin(linspace(0, 2 * pi, 361))", style: "k:")
         }
         // The z-plane has no unit; the s-plane is in radians per second (MAT-2: labels and units).
-        script = script.hold(false).axis("equal").grid()
+        script = try script.hold(false).axis("equal").grid()
             .xlabel(isDigital ? "Real part" : "Real part (rad/s)").ylabel(isDigital ? "Imaginary part" : "Imaginary part (rad/s)")
             .title(isDigital ? "Poles (x) and zeros (o), with the unit circle" : "Poles (x) and zeros (o)")
-        script = script.subplot(rows, 2, 2).semilogx("f", "magnitude_db").grid()
+        script = try script.subplot(rows, 2, 2).semilogx("f", "magnitude_db").grid()
             .xlabel("Frequency (Hz)").ylabel("Magnitude (dB)").title("Magnitude response")
-        script = script.subplot(rows, 2, 3).semilogx("f", "phase_rad").grid()
+        script = try script.subplot(rows, 2, 3).semilogx("f", "phase_rad").grid()
             .xlabel("Frequency (Hz)").ylabel("Phase (rad)").title("Phase response, unwrapped")
-        script = script.subplot(rows, 2, 4).semilogx("f", "group_delay").grid()
+        script = try script.subplot(rows, 2, 4).semilogx("f", "group_delay").grid()
             .xlabel("Frequency (Hz)").ylabel(isDigital ? "Group delay (samples)" : "Group delay (s)").title("Group delay")
         if impulse != nil {
-            script = script.subplot(rows, 2, 5).stem("n", "impulse").grid()
+            script = try script.subplot(rows, 2, 5).stem("n", "impulse").grid()
                 .xlabel("Sample").ylabel("Amplitude").title("Impulse response")
-            script = script.subplot(rows, 2, 6).stem("n", "step").grid()
+            script = try script.subplot(rows, 2, 6).stem("n", "step").grid()
                 .xlabel("Sample").ylabel("Amplitude").title("Step response")
         }
         return script

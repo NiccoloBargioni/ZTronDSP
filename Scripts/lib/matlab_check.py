@@ -13,8 +13,9 @@ holds every committed golden script to it:
   * the rows of a matrix are of equal length, and what stands side by side has as many rows;
   * the only commands are the thirteen of MAT-2 (plot, semilogx, loglog, stem, imagesc, subplot,
     xlabel, ylabel, title, grid, axis, colorbar, hold), each with the arguments the writer gives
-    it, and the only functions inside an expression are real, imag, abs, cos, sin, log10, fft,
-    linspace and numel, with the constants pi, NaN and Inf;
+    it, and the only functions inside an expression are real, imag, abs, complex (of two real
+    arrays of one size), cos, sin, log10, fft, linspace, numel and zeros (of two whole numbers),
+    with the constants pi, NaN and Inf;
   * what is drawn can be drawn: x and y of one length, no value at or below zero on a
     logarithmic axis, a subplot inside its grid, a line style MATLAB knows, axis limits that
     increase; and every panel that shows data has both axis labels (MAT-2).
@@ -36,7 +37,7 @@ import sys
 
 COMMANDS = ("plot", "semilogx", "loglog", "stem", "imagesc", "subplot", "xlabel", "ylabel", "title", "grid", "axis",
             "colorbar", "hold")
-FUNCTIONS = ("real", "imag", "abs", "cos", "sin", "log10", "fft", "linspace", "numel")
+FUNCTIONS = ("real", "imag", "abs", "complex", "cos", "sin", "log10", "fft", "linspace", "numel", "zeros")
 CONSTANTS = {"pi": math.pi, "NaN": float("nan"), "Inf": float("inf")}
 AXIS_WORDS = ("auto", "equal", "image", "ij", "normal", "square", "tight", "xy")
 LINE_PLOTS = ("plot", "semilogx", "loglog", "stem")
@@ -424,6 +425,33 @@ def call_function(name, arguments):
         if value.known and value.text is not None:
             raise Problem("fft of text")
         return Value(value.rows, value.columns) if value.known else UNKNOWN
+    if name == "complex":
+        if len(arguments) != 2:
+            raise Problem("complex takes two arguments, not %d" % len(arguments))
+        if any(not argument.known for argument in arguments):
+            return UNKNOWN
+        real, imaginary = arguments
+        for argument in arguments:
+            if argument.text is not None:
+                raise Problem("complex of text")
+            if argument.data is not None and any(is_complex(x) for x in argument.data):
+                raise Problem("complex takes real parts and imaginary parts, not complex values")
+        if (real.rows, real.columns) != (imaginary.rows, imaginary.columns):
+            raise Problem("complex takes two arrays of one size, not %s and %s" % (real.size(), imaginary.size()))
+        if real.data is None or imaginary.data is None:
+            return Value(real.rows, real.columns)
+        return Value(real.rows, real.columns, [complex(real_part(x), real_part(y)) for x, y in zip(real.data, imaginary.data)])
+    if name == "zeros":
+        if len(arguments) != 2:
+            raise Problem("zeros takes two arguments, not %d" % len(arguments))
+        if any(not argument.known for argument in arguments):
+            return UNKNOWN
+        counts = [known_real_scalar(argument, "zeros") for argument in arguments]
+        for count in counts:
+            if count != count or count < 0 or count > 1e8 or count != math.floor(count):
+                raise Problem("zeros takes whole numbers of rows and columns, not %s" % show(count))
+        rows, columns = int(counts[0]), int(counts[1])
+        return Value(rows, columns, [0.0] * (rows * columns) if rows * columns <= KEPT else None)
     if name == "linspace":
         if len(arguments) not in (2, 3):
             raise Problem("linspace takes two or three arguments, not %d" % len(arguments))

@@ -11,8 +11,12 @@ import Accelerate
 /// - `Vector.Bound`: the primitives bound once for a fixed length, as a plan binds them when
 ///   it is compiled, so the hot path has no size test (SEL-3).
 ///
-/// The element-wise implementations agree bit for bit; the reductions agree within 10⁻⁶
-/// relative, because they sum in a different order (SEL-6).
+/// The element-wise implementations agree bit for bit on every result that is a number, signed
+/// zeros included; where a result is NaN, it is NaN in each, of any sign and payload (SEL-6,
+/// CR-037). Two implementations of a reduction (sum, dot product, mean square) agree within
+/// max(10⁻⁶, n·2⁻²³) of the sum of the magnitudes of its terms, n being the length, because they
+/// add in different orders (SEL-6 as CR-028 words it). The minimum and the maximum are
+/// selections: they agree exactly, except that of zeros of both signs either may come back.
 ///
 /// Every function here is allocation-free and lock-free and may be called on the analysis
 /// thread. The native loops are `while` loops on purpose: a `for … in` loop allocates per
@@ -61,7 +65,10 @@ public enum Vector {
         else { Native.multiply(a, b, into: result, count: count) }
     }
 
-    /// `result[i] = min(max(source[i], low), high)`. A NaN stays a NaN in every implementation.
+    /// `result[i]` is `source[i]` raised to `low`, then lowered to `high`, as IEEE 754 `maximum`
+    /// and `minimum` order them: −0 lies below +0. When `low` is above `high`, every element is
+    /// `high`. A NaN element, or a NaN bound, gives NaN, whose sign and payload are not part of the
+    /// contract (SEL-6, CR-037). Every implementation gives the same bits otherwise.
     @inlinable
     public static func clip(_ source: UnsafePointer<Float>, low: Float, high: Float, into result: UnsafeMutablePointer<Float>, count: Int) {
         if count >= Crossover.elementwise { Accelerated.clip(source, low: low, high: high, into: result, count: count) }
@@ -92,7 +99,8 @@ public enum Vector {
         return Native.meanSquare(source, count: count)
     }
 
-    /// The smallest element. Zero for an empty vector. The input must hold no NaN (NUM-1).
+    /// The smallest element. Zero for an empty vector. The input must hold no NaN (NUM-1). Of
+    /// zeros of both signs, either may be returned.
     @inlinable
     public static func minimum(_ source: UnsafePointer<Float>, count: Int) -> Float {
         if count >= Crossover.reductionAccelerate { return Accelerated.minimum(source, count: count) }
@@ -100,7 +108,8 @@ public enum Vector {
         return Native.minimum(source, count: count)
     }
 
-    /// The largest element. Zero for an empty vector. The input must hold no NaN (NUM-1).
+    /// The largest element. Zero for an empty vector. The input must hold no NaN (NUM-1). Of
+    /// zeros of both signs, either may be returned.
     @inlinable
     public static func maximum(_ source: UnsafePointer<Float>, count: Int) -> Float {
         if count >= Crossover.reductionAccelerate { return Accelerated.maximum(source, count: count) }
@@ -166,7 +175,11 @@ public enum Vector {
             }
         }
 
-        /// `result[i] = min(max(source[i], low), high)`, in a plain loop. A NaN stays a NaN.
+        /// `result[i]` is `source[i]` raised to `low`, then lowered to `high`, as IEEE 754
+        /// `maximum` and `minimum` order them: −0 lies below +0. When `low` is above `high`, every
+        /// element is `high`. A NaN element, or a NaN bound, gives NaN, whose sign and payload are
+        /// not part of the contract (SEL-6, CR-037). Every implementation gives the same bits
+        /// otherwise. Computed in a plain loop.
         #if ZTRONDSP_PERF_ANNOTATIONS
         @_noAllocation @_noLocks
         #endif
@@ -174,9 +187,9 @@ public enum Vector {
         public static func clip(_ source: UnsafePointer<Float>, low: Float, high: Float, into result: UnsafeMutablePointer<Float>, count: Int) {
             var index = 0
             while index < count {
-                // Written so that a NaN stays a NaN, as it does in vDSP_vclip.
                 let value = source[index]
-                result[index] = value > high ? high : (value < low ? low : value)
+                let raised = (value.isNaN || value > low || (value == low && low.sign == .minus)) ? value : low
+                result[index] = (raised.isNaN || raised < high || (raised == high && raised.sign == .minus)) ? raised : high
                 index &+= 1
             }
         }
@@ -222,7 +235,7 @@ public enum Vector {
         }
 
         /// The smallest element, in a plain loop. Zero for an empty vector. The input must hold no
-        /// NaN (NUM-1).
+        /// NaN (NUM-1). Of zeros of both signs, either may be returned.
         #if ZTRONDSP_PERF_ANNOTATIONS
         @_noAllocation @_noLocks
         #endif
@@ -239,7 +252,7 @@ public enum Vector {
         }
 
         /// The largest element, in a plain loop. Zero for an empty vector. The input must hold no
-        /// NaN (NUM-1).
+        /// NaN (NUM-1). Of zeros of both signs, either may be returned.
         #if ZTRONDSP_PERF_ANNOTATIONS
         @_noAllocation @_noLocks
         #endif
@@ -332,8 +345,8 @@ public enum Vector {
         }
 
         /// The smallest element, in eight running minima; below eight elements, the plain loop.
-        /// Zero
-        /// for an empty vector. The input must hold no NaN (NUM-1).
+        /// Zero for an empty vector. The input must hold no NaN (NUM-1). Of zeros of both signs,
+        /// either may be returned.
         #if ZTRONDSP_PERF_ANNOTATIONS
         @_noAllocation @_noLocks
         #endif
@@ -369,7 +382,8 @@ public enum Vector {
         }
 
         /// The largest element, in eight running maxima; below eight elements, the plain loop. Zero
-        /// for an empty vector. The input must hold no NaN (NUM-1).
+        /// for an empty vector. The input must hold no NaN (NUM-1). Of zeros of both signs, either
+        /// may be returned.
         #if ZTRONDSP_PERF_ANNOTATIONS
         @_noAllocation @_noLocks
         #endif
@@ -442,7 +456,11 @@ public enum Vector {
             vDSP_vmul(a, 1, b, 1, result, 1, vDSP_Length(count))
         }
 
-        /// `result[i] = min(max(source[i], low), high)`, by `vDSP_vclip`. A NaN stays a NaN.
+        /// `result[i]` is `source[i]` raised to `low`, then lowered to `high`, as IEEE 754
+        /// `maximum` and `minimum` order them: −0 lies below +0. When `low` is above `high`, every
+        /// element is `high`. A NaN element, or a NaN bound, gives NaN, whose sign and payload are
+        /// not part of the contract (SEL-6, CR-037). Every implementation gives the same bits
+        /// otherwise. Computed by `vDSP_vclip`.
         @inlinable
         public static func clip(_ source: UnsafePointer<Float>, low: Float, high: Float, into result: UnsafeMutablePointer<Float>, count: Int) {
             guard count > 0 else { return }
@@ -478,7 +496,7 @@ public enum Vector {
         }
 
         /// The smallest element, by `vDSP_minv`. Zero for an empty vector. The input must hold no
-        /// NaN (NUM-1).
+        /// NaN (NUM-1). Of zeros of both signs, either may be returned.
         @inlinable
         public static func minimum(_ source: UnsafePointer<Float>, count: Int) -> Float {
             guard count > 0 else { return 0 }
@@ -488,7 +506,7 @@ public enum Vector {
         }
 
         /// The largest element, by `vDSP_maxv`. Zero for an empty vector. The input must hold no
-        /// NaN (NUM-1).
+        /// NaN (NUM-1). Of zeros of both signs, either may be returned.
         @inlinable
         public static func maximum(_ source: UnsafePointer<Float>, count: Int) -> Float {
             guard count > 0 else { return 0 }
@@ -534,7 +552,8 @@ public enum Vector {
         public let subtract: Binary
         /// `result[i] = a[i] · b[i]`, in the bound implementation.
         public let multiply: Binary
-        /// `result[i] = min(max(source[i], low), high)`, in the bound implementation.
+        /// `result[i]` is `source[i]` raised to `low`, then lowered to `high`, in the bound
+        /// implementation, as `Vector.clip` states it (SEL-6, CR-037).
         public let clip: Clip
         /// `Σ source[i]`, in the bound implementation.
         public let sum: Reduction
@@ -543,8 +562,10 @@ public enum Vector {
         /// `(Σ source[i]²) / count`, in the bound implementation.
         public let meanSquare: Reduction
         /// The smallest element, in the bound implementation. The input must hold no NaN (NUM-1).
+        /// Of zeros of both signs, either may be returned.
         public let minimum: Reduction
         /// The largest element, in the bound implementation. The input must hold no NaN (NUM-1).
+        /// Of zeros of both signs, either may be returned.
         public let maximum: Reduction
 
         /// Binds the primitives for vectors of `count` elements.

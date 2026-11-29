@@ -63,14 +63,14 @@ public enum StageValidation {
         return low ... high
     }
 
-    /// A transform length the fast transforms accept: `f · 2ⁿ` with `f` of 1, 3, 5 or 15 and
-    /// `n ≥ 4` (O-17, §6.4.1). The error names the nearest lengths that are.
+    /// A transform length the fast transforms accept: a power of two from 2 on, or `f · 2ⁿ` with
+    /// `f` of 3, 5 or 15 and `n ≥ 4` (O-17, §6.4.1). The error names the nearest lengths that are.
     public static func transformLength(_ length: Int, named parameter: String, in context: LoweringContext) throws(DSPError) -> Int {
         guard length >= 1 else { throw context.invalid(parameter, "a length of \(length) holds no sample") }
         guard DSP.isFastLength(length) else {
             let nearest = [DSP.previousFastLength(length), DSP.nextFastLength(length)].compactMap { $0 }.map(String.init)
             throw context.invalid(
-                parameter, "\(length) is not a transform length (f·2ⁿ with f of 1, 3, 5 or 15 and n ≥ 4); the nearest are \(nearest.joined(separator: " and "))")
+                parameter, "\(length) is not a transform length (a power of two from 2 on, or f·2ⁿ with f of 3, 5 or 15 and n ≥ 4); the nearest are \(nearest.joined(separator: " and "))")
         }
         return length
     }

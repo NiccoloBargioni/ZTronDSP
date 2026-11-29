@@ -84,24 +84,50 @@ public struct CrossoverTable: Hashable, Sendable, Codable {
     public let polynomialClosedForm: Int
 
     /// A table with the given crossovers; each one left out has the figure the package ships
-    /// (``shipped``).
+    /// (``shipped``). A figure below 0 counts as 0: the heavier implementation from the first
+    /// element.
     public init(
         elementwise: Int = Vector.Crossover.elementwise, reductionSIMD: Int = Vector.Crossover.reductionSIMD,
         reductionAccelerate: Int = Vector.Crossover.reductionAccelerate, laneExchange: Int = 1_024,
         gainKernel: Int = 512, biquadKernel: Int = 4, firPartitioned: Int = 256, convolutionFFTFactor: Double = 4,
         melDense: Int = 1 << 20, medianGPU: Int = 1 << 24, polynomialClosedForm: Int = 2
     ) {
-        self.elementwise = elementwise
-        self.reductionSIMD = reductionSIMD
-        self.reductionAccelerate = reductionAccelerate
-        self.laneExchange = laneExchange
-        self.gainKernel = gainKernel
-        self.biquadKernel = biquadKernel
-        self.firPartitioned = firPartitioned
-        self.convolutionFFTFactor = convolutionFFTFactor
-        self.melDense = melDense
-        self.medianGPU = medianGPU
-        self.polynomialClosedForm = polynomialClosedForm
+        self.elementwise = max(elementwise, 0)
+        self.reductionSIMD = max(reductionSIMD, 0)
+        self.reductionAccelerate = max(reductionAccelerate, 0)
+        self.laneExchange = max(laneExchange, 0)
+        self.gainKernel = max(gainKernel, 0)
+        self.biquadKernel = max(biquadKernel, 0)
+        self.firPartitioned = max(firPartitioned, 0)
+        self.convolutionFFTFactor = convolutionFFTFactor < 0 ? 0 : convolutionFFTFactor
+        self.melDense = max(melDense, 0)
+        self.medianGPU = max(medianGPU, 0)
+        self.polynomialClosedForm = max(polynomialClosedForm, 0)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case elementwise, reductionSIMD, reductionAccelerate, laneExchange, gainKernel, biquadKernel, firPartitioned
+        case convolutionFFTFactor, melDense, medianGPU, polynomialClosedForm
+    }
+
+    /// Decodes a table. A figure the data does not hold takes its shipped value, so a table kept
+    /// before a figure was added still decodes (SEL-5); a figure below 0 counts as 0. Usable on
+    /// any thread; it allocates while it decodes.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let shipped = CrossoverTable.shipped
+        self.init(
+            elementwise: try container.decodeIfPresent(Int.self, forKey: .elementwise) ?? shipped.elementwise,
+            reductionSIMD: try container.decodeIfPresent(Int.self, forKey: .reductionSIMD) ?? shipped.reductionSIMD,
+            reductionAccelerate: try container.decodeIfPresent(Int.self, forKey: .reductionAccelerate) ?? shipped.reductionAccelerate,
+            laneExchange: try container.decodeIfPresent(Int.self, forKey: .laneExchange) ?? shipped.laneExchange,
+            gainKernel: try container.decodeIfPresent(Int.self, forKey: .gainKernel) ?? shipped.gainKernel,
+            biquadKernel: try container.decodeIfPresent(Int.self, forKey: .biquadKernel) ?? shipped.biquadKernel,
+            firPartitioned: try container.decodeIfPresent(Int.self, forKey: .firPartitioned) ?? shipped.firPartitioned,
+            convolutionFFTFactor: try container.decodeIfPresent(Double.self, forKey: .convolutionFFTFactor) ?? shipped.convolutionFFTFactor,
+            melDense: try container.decodeIfPresent(Int.self, forKey: .melDense) ?? shipped.melDense,
+            medianGPU: try container.decodeIfPresent(Int.self, forKey: .medianGPU) ?? shipped.medianGPU,
+            polynomialClosedForm: try container.decodeIfPresent(Int.self, forKey: .polynomialClosedForm) ?? shipped.polynomialClosedForm)
     }
 
     /// The table that ships with the package. Its figures are the initial values of §7.4,
@@ -142,7 +168,7 @@ public struct CrossoverTable: Hashable, Sendable, Codable {
         switch requested {
         case .automatic: return automatic
         case .native: return .native
-        case .accelerate: return primitive == .median ? automatic == .metal ? .native : automatic : .accelerate
+        case .accelerate: return primitive == .median ? automatic : .accelerate
         case .metal: return hasMetal ? .metal : automatic
         }
     }

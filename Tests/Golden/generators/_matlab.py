@@ -39,8 +39,15 @@ def single(numpy, value):
     return "%.9g" % value
 
 
+NEWLINES = re.compile(r"\r\n|[\n\r\x0b\x0c\x85  ]")
+
+
+def one_line(text):
+    return NEWLINES.sub(" ", text)
+
+
 def quoted(text):
-    return "'" + text.replace("'", "''").replace("\n", " ") + "'"
+    return "'" + one_line(text).replace("'", "''") + "'"
 
 
 class Script:
@@ -48,7 +55,7 @@ class Script:
         self.lines = []
 
     def comment(self, text):
-        self.lines.append("% " + text.replace("\n", " "))
+        self.lines.append("% " + one_line(text))
         return self
 
     def scalar(self, name, value):
@@ -65,12 +72,20 @@ class Script:
         return self
 
     def complex_vector(self, name, real, imaginary):
+        def negative_zero(part):
+            return part == 0 and math.copysign(1.0, part) < 0
+        if any(not math.isfinite(im) or negative_zero(re_) or negative_zero(im) for re_, im in zip(real, imaginary)):
+            self.lines.append(f"{name} = complex([{' '.join(number(v) for v in real)}], [{' '.join(number(v) for v in imaginary)}]);")
+            return self
         parts = ["%s%s%si" % (number(re_), "-" if math.copysign(1.0, im) < 0 else "+", number(abs(im))) for re_, im in zip(real, imaginary)]
         self.lines.append(f"{name} = [{' '.join(parts)}];")
         return self
 
     def rows(self, name, rows):
-        """A matrix of doubles, row after row."""
+        """A matrix of doubles, row after row; rows of no columns are written zeros(rows, 0)."""
+        if rows and len(rows[0]) == 0:
+            self.lines.append(f"{name} = zeros({len(rows)}, 0);")
+            return self
         self.lines.append(f"{name} = [{'; '.join(' '.join(number(v) for v in row) for row in rows)}];")
         return self
 
@@ -79,19 +94,25 @@ class Script:
         return self
 
     def matrix(self, numpy, name, values, rows, columns):
+        if rows * columns == 0 and (rows, columns) != (0, 0):
+            self.lines.append(f"{name} = zeros({rows}, {columns});")
+            return self
         parts = [" ".join(single(numpy, v) for v in values[r * columns:(r + 1) * columns]) for r in range(rows)]
         self.lines.append(f"{name} = [{'; '.join(parts)}];")
         return self
 
     def plot(self, x, y, style=None, command="plot"):
+        x, y = one_line(x), one_line(y)
         self.lines.append(f"{command}({x}, {y}, {quoted(style)});" if style is not None else f"{command}({x}, {y});")
         return self
 
     def imagesc(self, x, y, c):
-        self.lines += [f"imagesc({x}, {y}, {c});", "axis xy;"]
+        self.lines += [f"imagesc({one_line(x)}, {one_line(y)}, {one_line(c)});", "axis xy;"]
         return self
 
     def subplot(self, rows, columns, index):
+        if rows < 1 or columns < 1 or index < 1 or index > rows * columns:
+            raise ValueError("subplot(%d, %d, %d) names no panel: rows and columns from 1, and an index from 1 to rows · columns" % (rows, columns, index))
         self.lines.append(f"subplot({rows}, {columns}, {index});")
         return self
 
@@ -124,7 +145,9 @@ class Script:
         return self
 
     def axis_word(self, word):
-        self.lines.append("axis %s;" % "".join(c for c in word if c.isalpha()))
+        if word not in ("equal", "tight", "square", "xy", "ij"):
+            raise ValueError('"%s" is not one of the keywords equal, tight, square, xy and ij' % word)
+        self.lines.append("axis %s;" % word)
         return self
 
     @property

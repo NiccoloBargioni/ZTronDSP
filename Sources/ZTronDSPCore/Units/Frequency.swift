@@ -82,7 +82,7 @@ public struct Frequency: Hashable, Sendable, CustomStringConvertible {
         case .hertz: hertz = value
         case .normalized: hertz = value * sampleRate
         case .fractionOfNyquist: hertz = value * (sampleRate / 2)
-        case .radiansPerSample: hertz = value / (2 * .pi) * sampleRate
+        case .radiansPerSample: hertz = Self.hertzFromRadians(value, sampleRate: sampleRate)
         case .midiNote: hertz = 440 * pow(2, (value - 69) / 12)
         case .mel(let formula):
             guard let formula = formula.value(as: (any MelFormula).self) else {
@@ -110,15 +110,38 @@ public struct Frequency: Hashable, Sendable, CustomStringConvertible {
         return try hertz(sampleRate: sampleRate) / (sampleRate / 2)
     }
 
-    /// The frequency in radians per sample at `sampleRate`.
+    /// The frequency in radians per sample at `sampleRate`. 2π is carried to twice double
+    /// precision, so that hertz → radians per sample → hertz, and the reverse, come back within
+    /// 1 ulp (WP-101).
+    ///
+    /// - Throws: `DSPError.invalidParameter` when the frequency or the sample rate is negative or
+    ///   not finite, and when the result is not finite.
     public func radiansPerSample(sampleRate: Double) throws(DSPError) -> Double {
-        if case .radiansPerSample = unit { return try validated(value, sampleRate: sampleRate) }
-        return try normalized(sampleRate: sampleRate) * 2 * .pi
+        let radians: Double
+        switch unit {
+        case .radiansPerSample:
+            return try validated(value, sampleRate: sampleRate)
+        case .normalized:
+            radians = Self.radiansFromCycles(try validated(value, sampleRate: sampleRate), remainder: 0)
+        case .fractionOfNyquist:
+            radians = Self.radiansFromCycles(try validated(value, sampleRate: sampleRate) * 0.5, remainder: 0)
+        case .hertz, .midiNote, .mel:
+            let hertz = try hertz(sampleRate: sampleRate)
+            let cycles = hertz / sampleRate
+            radians = Self.radiansFromCycles(cycles, remainder: hertz.addingProduct(-cycles, sampleRate) / sampleRate)
+        }
+        guard radians.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "frequency", reason: "\(self) has no finite value in radians per sample at \(sampleRate) Hz")
+        }
+        return radians
     }
 
     /// The frequency as a MIDI note number at `sampleRate`. 0 Hz has no note and is an error.
+    ///
+    /// - Throws: `DSPError.invalidParameter` as ``hertz(sampleRate:)`` throws it, on every path, a
+    ///   frequency stated in this unit included.
     public func midiNote(sampleRate: Double) throws(DSPError) -> Double {
-        if case .midiNote = unit, value.isFinite { return value }
+        if case .midiNote = unit { return try validated(value, sampleRate: sampleRate) }
         let hertz = try hertz(sampleRate: sampleRate)
         guard hertz > 0 else {
             throw .invalidParameter(stage: .none, parameter: "frequency", reason: "0 Hz has no MIDI note")
@@ -128,9 +151,17 @@ public struct Frequency: Hashable, Sendable, CustomStringConvertible {
 
     /// The frequency on the mel scale at `sampleRate`. For a mel value it boxes `formula` to
     /// compare it with its own, which allocates for a formula larger than three words.
+    ///
+    /// - Throws: `DSPError.invalidParameter` as ``hertz(sampleRate:)`` throws it, on every path, a
+    ///   frequency stated in this unit included, and when the formula gives a mel value that is not
+    ///   finite.
     public func mel(sampleRate: Double, formula: some MelFormula = .slaney) throws(DSPError) -> Double {
-        if case .mel(let own) = unit, own == AnyStrategy(formula), value.isFinite, value >= 0 { return value }
-        return formula.mel(fromHertz: try hertz(sampleRate: sampleRate))
+        if case .mel(let own) = unit, own == AnyStrategy(formula) { return try validated(value, sampleRate: sampleRate) }
+        let mel = formula.mel(fromHertz: try hertz(sampleRate: sampleRate))
+        guard mel.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "frequency", reason: "\(self) has no finite mel value: the formula gives \(mel)")
+        }
+        return mel
     }
 
     private func validated(_ value: Double, sampleRate: Double) throws(DSPError) -> Double {
@@ -142,7 +173,9 @@ public struct Frequency: Hashable, Sendable, CustomStringConvertible {
 
     /// The value a parameter vector carries for this frequency: log₂ of the stated number for
     /// the linear units, so an animated frequency glides evenly in pitch; the note number
-    /// over twelve for a MIDI note; the stated number for a mel value.
+    /// over twelve for a MIDI note; the stated number for a mel value. A NaN value gives NaN and
+    /// +∞ gives +∞. For the linear units a value below 10⁻⁹, a negative one or −∞ included, counts
+    /// as 10⁻⁹ (log₂ 10⁻⁹ ≈ −29.9).
     public var animatableValue: Double {
         switch unit {
         case .hertz, .normalized, .fractionOfNyquist, .radiansPerSample:
@@ -169,6 +202,28 @@ public struct Frequency: Hashable, Sendable, CustomStringConvertible {
     }
 
     @usableFromInline static let smallestAnimatableValue = 1e-9
+
+    /// 2π as the sum of two doubles: 2π rounded, and the rest (A-1).
+    private static let twoPiHigh = 6.283185307179586
+    private static let twoPiLow = 2.4492935982947064e-16
+
+    /// `(cycles + remainder) · 2π` with one rounding; `remainder` is a correction far below `cycles`.
+    private static func radiansFromCycles(_ cycles: Double, remainder: Double) -> Double {
+        let high = cycles * twoPiHigh
+        let error = (-high).addingProduct(cycles, twoPiHigh)
+        let low = error + (remainder * twoPiHigh).addingProduct(cycles, twoPiLow)
+        return high + low
+    }
+
+    /// `radians · sampleRate / 2π` with one rounding.
+    private static func hertzFromRadians(_ radians: Double, sampleRate: Double) -> Double {
+        let product = radians * sampleRate
+        guard product.isFinite else { return radians / twoPiHigh * sampleRate }
+        let productError = (-product).addingProduct(radians, sampleRate)
+        let quotient = product / twoPiHigh
+        let remainder = product.addingProduct(-quotient, twoPiHigh)
+        return quotient + (remainder + productError - quotient * twoPiLow) / twoPiHigh
+    }
 
     /// The frequency as it was stated: `440.0 Hz`, `0.5 of Nyquist`, `MIDI note 69.0`. It allocates
     /// the text it returns.

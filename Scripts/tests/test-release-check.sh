@@ -188,7 +188,7 @@ green_tree() {
     local tool package
     cp "$ROOT/Scripts/release-check.sh" "$ROOT/Scripts/ci.sh" "$S/Scripts/"
     { grep '^#' "$ROOT/Scripts/ci/allocation-audit-filters.txt"; echo "ZTronDSPCoreTests/AuditTests"; } > "$S/Scripts/ci/allocation-audit-filters.txt"
-    for tool in lint-bans check-dependency-graph compile-fixtures api-digest docs coverage-gate benchmarks external-parity order-matrix check-function-effects check-perf-annotations check-registers; do
+    for tool in lint-bans check-dependency-graph compile-fixtures api-digest docs coverage-gate benchmarks external-parity order-matrix check-function-effects check-perf-annotations check-disassembly check-registers; do
         standin "$S/Scripts/$tool.sh" "$tool"
     done
     reset_folder "$S/Docs/Process/changes"
@@ -259,7 +259,7 @@ listing() {   # <file> <line> …: a listing of Scripts/ledger.sh --release
 # ---------------------------------------------------------------------------------------------
 green_tree
 rc 0 "with every command passing and every record in order, every item passes" "$RC"
-expect_contains "… 39 items, all passed" "release-check: 39 items: 39 passed, 0 failed, 0 open"
+expect_contains "… 40 items, all passed" "release-check: 40 items: 40 passed, 0 failed, 0 open"
 expect_contains "… and 0.1.0 can be tagged on HEAD" "release-check: every item passed: 0.1.0 can be tagged on HEAD $HEAD1"
 expect_contains "the first line names the version, HEAD and the release month" "HEAD $HEAD1, release month 2026-11"
 expect_item "a gate passes on its line in ci.sh's summary" gate-1 PASS "passed — ci: no gate failed"
@@ -287,19 +287,19 @@ expect_item "no README, so no snippet to check" readme PASS "there is no README,
 expect_item "a tree that is HEAD throughout passes" clean-tree PASS "the tree was HEAD $HEAD1 throughout, with nothing uncommitted"
 expect_item "no tag yet passes: the tag follows the run" tag PASS "0.1.0 is not tagged yet: the tag goes on HEAD $HEAD1 once this run passes"
 in_order "the items run in the order of the checklist" "xcodebuild build -scheme ZTronDSP " "lint-bans " "compile-fixtures" "api-digest --check" "xc test-only" "coverage-gate" "golden --check --strict" "benchmarks --check" "external-parity" \
-    "run-all --slow" "check-function-effects" "check-perf-annotations" "spec-crosscheck" "docs --build" "golden --reproduce" "gallery ui" \
+    "run-all --slow" "check-function-effects" "check-perf-annotations" "check-disassembly" "spec-crosscheck" "docs --build" "golden --reproduce" "gallery ui" \
     "check-registers --audit Docs/Numerics/register-audit-2026-11.md" "lint-bans --part 3 --part 4" "ledger --check" "ledger --release"
 logged "every gate runs under --strict (gate 7 asks for the strict golden check)" "golden --check --strict"
 logged "gate 5 runs on the matrix" "xc test-only [config=Debug device=ztdsp-ci-27-0 derived=ci xcargs=-enableCodeCoverage YES]"
 logged "… and under the Thread Sanitizer" "xc test [config= device= derived=ci-tsan xcargs=-enableThreadSanitizer YES]"
 logged "the gallery's UI tests run on the matrix" "gallery ui [config=Debug device=ztdsp-ci-17-5 derived=ci-gallery]"
 logged "the disk is read before a command" "df -g $S"
-if [ -f "$S/logs/05-gate-5.log" ] && [ -f "$S/logs/20-ledger-done.log" ] && grep -q "ci: ===== summary =====" "$S/logs/05-gate-5.log"; then
+if [ -f "$S/logs/05-gate-5.log" ] && [ -f "$S/logs/21-ledger-done.log" ] && grep -q "ci: ===== summary =====" "$S/logs/05-gate-5.log"; then
     pass "each command has its log in the run's folder"
 else
     fail "each command has its log in the run's folder" "$(ls "$S/logs")"
 fi
-if [ "$(grep -c . "$S/logs/summary.txt")" -eq 41 ]; then pass "summary.txt holds the 39 result lines, the tally and the verdict"; else fail "summary.txt holds the 39 result lines, the tally and the verdict" "$(cat "$S/logs/summary.txt")"; fi
+if [ "$(grep -c . "$S/logs/summary.txt")" -eq 42 ]; then pass "summary.txt holds the 40 result lines, the tally and the verdict"; else fail "summary.txt holds the 40 result lines, the tally and the verdict" "$(cat "$S/logs/summary.txt")"; fi
 rc 0 "--keep-going is accepted, and is what the script always does" "$RC" --keep-going
 
 # ---------------------------------------------------------------------------------------------
@@ -309,7 +309,7 @@ rc 1 "a gate that fails fails the run" env STUB_COMPILE_FIXTURES=1 "$RC"
 expect_item "… its item says what failed" gate-3 FAIL "FAILED — compile fixtures"
 expect_item "… and the gates after it still run" gate-9 PASS "passed"
 expect_item "… and the items after the gates" tag PASS
-expect_contains "… the tally counts it" "release-check: 39 items: 38 passed, 1 failed, 0 open"
+expect_contains "… the tally counts it" "release-check: 40 items: 39 passed, 1 failed, 0 open"
 expect_contains "… and the verdict says so" "release-check: FAILED: 0.1.0 is not ready to tag"
 rc 1 "--allow-open does not let a failure through" env STUB_COMPILE_FIXTURES=1 "$RC" --allow-open
 rc 1 "a command beside the gates that fails fails its item" env STUB_CHECK_PERF_ANNOTATIONS=2 "$RC"
@@ -347,7 +347,7 @@ expect_item "… gate 5" gate-5 "OPEN (not installed)" "the iOS 26.x simulator r
 expect_item "… the runtime's PLAT-3 item" plat3-ios-26 "OPEN (not installed)" "the iOS 26.x simulator runtime of PLAT-3 is not installed on this machine"
 expect_item "… the UI tests on the matrix" gallery-ui "OPEN (not installed)"
 expect_item "… and not the other runtimes" plat3-ios-27.0 PASS
-expect_contains "… three items open" "release-check: 39 items: 36 passed, 0 failed, 3 open"
+expect_contains "… three items open" "release-check: 40 items: 37 passed, 0 failed, 3 open"
 rc 1 "a gate skipped for a reason this machine could close fails" env STUB_COMPILE_FIXTURES=3 "$RC" --allow-open
 expect_item "… and names the skip" gate-3 FAIL "PASSED IN PART, and this machine could close what was skipped: there is no compile fixture under Tests/CompileFixtures"
 rm "$S/Scripts/external-parity.sh"
@@ -388,7 +388,7 @@ expect_item "… each device run that is not Done is open, with its status" devi
 expect_item "… a crossover too" device-WP-611b "OPEN (device)" "WP-611b is Implementing in the ledger"
 expect_item "… a device run that is Done passes" device-WP-708 PASS "WP-708 is Done in the ledger"
 expect_item "… and the iOS 15 device names the packages it waits for" plat3-ios-15 "OPEN (device)" "iOS 15 and 16 cannot be simulated on this host (E-17): WP-338 Blocked-on-deps, WP-904a Blocked-on-deps"
-expect_contains "… which leaves 5 items open" "release-check: 39 items: 34 passed, 0 failed, 5 open"
+expect_contains "… which leaves 5 items open" "release-check: 40 items: 35 passed, 0 failed, 5 open"
 listing "$S/listing" "ledger: WP-338 Blocked-on-deps" "ledger: WP-906 Verifying" "ledger: 2 of 293 rows are not Done: 1 Blocked-on-deps, 1 Verifying"
 rc 1 "a row not Done that is no device run fails the ledger" env STUB_LEDGER_LISTING="$S/listing" "$RC" --allow-open
 expect_item "… with the tally" ledger-done FAIL "ledger: 2 of 293 rows are not Done: 1 Blocked-on-deps, 1 Verifying"
@@ -471,7 +471,7 @@ rc 1 "an audit of the registers missing for the release month fails" env ZTD_REL
 expect_item "… and names the file that WP-905 writes" register-audit FAIL "there is no audit of 2026-12, Docs/Numerics/register-audit-2026-12.md: WP-905 repeats it before every release (§7.3)"
 not_logged "… and the audit is not run on another month's file" "check-registers"
 rc 0 "--list names each item and its command" "$RC" --list
-if [ "$(printf '%s\n' "$LAST_OUTPUT" | grep -c .)" -eq 39 ]; then pass "… 39 items"; else fail "… 39 items" "$LAST_OUTPUT"; fi
+if [ "$(printf '%s\n' "$LAST_OUTPUT" | grep -c .)" -eq 40 ]; then pass "… 40 items"; else fail "… 40 items" "$LAST_OUTPUT"; fi
 expect_contains "… gate 5 on the matrix, under the Thread Sanitizer" "gate-5             Scripts/ci.sh --strict --gate 5 --matrix --tsan"
 expect_contains "… the audit of the release month" "register-audit     Scripts/check-registers.sh --audit Docs/Numerics/register-audit-2026-11.md"
 if [ -s "$STUB_LOG" ] || [ -n "$(ls -A "$S/logs")" ]; then fail "… and runs nothing" "$(cat "$STUB_LOG"; ls "$S/logs")"; else pass "… and runs nothing"; fi

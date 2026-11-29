@@ -44,7 +44,8 @@ public struct Complex: Hashable, Sendable, CustomStringConvertible {
     /// True when the imaginary part is exactly zero.
     @inlinable public var isReal: Bool { imaginary == 0 }
 
-    /// `1 / z`.
+    /// `1 / z`, by the division: the reciprocal of zero is `±∞ + NaN·j`, the infinity having the
+    /// sign of the real zero.
     @inlinable public var reciprocal: Complex { Complex.one / self }
 
     /// The sum, part by part.
@@ -67,6 +68,11 @@ public struct Complex: Hashable, Sendable, CustomStringConvertible {
     }
 
     /// Division by Smith's method, which does not overflow where the plain formula would.
+    ///
+    /// When both parts of `rhs` are zero, each part of the result is that part of `lhs` divided
+    /// by `rhs.real`, as IEEE 754 divides: ±∞ for a part that is not zero, NaN for one that is
+    /// (`1 / 0` is `+∞ + NaN·j`). A quotient beyond `Double` is infinite: `(1 + j) / (10⁻³²⁰ (1 + j))`
+    /// is `+∞ + 0j`. A NaN in either operand gives a result that is not finite.
     @inlinable
     public static func / (lhs: Complex, rhs: Complex) -> Complex {
         if abs(rhs.real) >= abs(rhs.imaginary) {
@@ -102,13 +108,16 @@ public struct Complex: Hashable, Sendable, CustomStringConvertible {
     /// A real number divided by a complex one, by Smith's method as in the complex division.
     @inlinable public static func / (lhs: Double, rhs: Complex) -> Complex { Complex(lhs) / rhs }
 
-    /// `e^z`.
+    /// `e^z`. Computed as the magnitude `e^re` at the phase `im`. When `e^re` overflows, the parts
+    /// are ±∞, or NaN where the cosine or sine of `im` is zero (`exp(1000 + 0j)` is `+∞ + NaN·j`).
+    /// When it underflows, the result is zero.
     @inlinable
     public static func exp(_ z: Complex) -> Complex {
         Complex(magnitude: Foundation.exp(z.real), phase: z.imaginary)
     }
 
-    /// The principal logarithm: `ln|z| + j·arg z`.
+    /// The principal logarithm: `ln|z| + j·arg z`. The logarithm of zero is `−∞ + j·arg z`:
+    /// `−∞ + 0j` for ``zero``.
     @inlinable
     public static func log(_ z: Complex) -> Complex {
         Complex(Foundation.log(z.magnitude), z.phase)
@@ -128,12 +137,15 @@ public struct Complex: Hashable, Sendable, CustomStringConvertible {
         return Complex(abs(z.imaginary) / (2 * t), z.imaginary.sign == .minus ? -t : t)
     }
 
-    /// `z` raised to a whole power, by repeated squaring.
+    /// `z` raised to a whole power, by repeated squaring. A negative power is the power of
+    /// ``reciprocal``, so a power too small for `Double` is zero. Every `Int` is an exponent,
+    /// `Int.min` included, and `pow(z, 0)` is 1 for every `z`. A power too large for `Double` is
+    /// not finite, and a negative power of zero is NaN in both parts. Any thread; does not
+    /// allocate.
     public static func pow(_ z: Complex, _ exponent: Int) -> Complex {
-        if exponent < 0 { return pow(z, -exponent).reciprocal }
         var result = Complex.one
-        var base = z
-        var remaining = exponent
+        var base = exponent < 0 ? z.reciprocal : z
+        var remaining = exponent.magnitude
         while remaining > 0 {
             if remaining & 1 == 1 { result = result * base }
             base = base * base

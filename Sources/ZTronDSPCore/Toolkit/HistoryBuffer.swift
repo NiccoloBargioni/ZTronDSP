@@ -17,12 +17,14 @@ public final class HistoryBuffer {
 
     /// Creates a history of `count` samples, all zero.
     ///
-    /// - Throws: `DSPError.resourceAllocationFailed` for a count below 1 or when memory cannot
-    ///   be had.
+    /// - Throws: `DSPError.resourceAllocationFailed` for a count below 1, for one whose doubled
+    ///   storage cannot be counted in an `Int`, or when memory cannot be had.
     public init(count: Int) throws(DSPError) {
         guard count >= 1 else { throw .resourceAllocationFailed(what: "a history of \(count) samples") }
+        let (doubled, overflow) = count.multipliedReportingOverflow(by: 2)
+        guard !overflow else { throw .resourceAllocationFailed(what: "a history of \(count) samples") }
         self.count = count
-        self.storage = try AlignedBuffer<Float>(count: 2 * count)
+        self.storage = try AlignedBuffer<Float>(count: doubled)
         self.position = 0
         self.appended = 0
     }

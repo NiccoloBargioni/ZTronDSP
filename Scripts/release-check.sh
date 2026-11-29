@@ -20,7 +20,7 @@
 # The items, in order (the checklist has the same names):
 #   gate-1 … gate-9   the CI gates of §10.3, each `Scripts/ci.sh --strict --gate N` (gate 5 with
 #                     --matrix --tsan), read from ci.sh's summary line of the gate
-#   self-tests, function-effects, perf-annotations, spec-crosscheck, docs-build,
+#   self-tests, function-effects, perf-annotations, disassembly, spec-crosscheck, docs-build,
 #   golden-reproduce, gallery-ui, register-audit, registers
 #                     beside the gates: the scripts' self-tests with the slow ones, the checks of
 #                     the hot paths that no gate runs, the specification's cross-check, the
@@ -111,6 +111,7 @@ item gate-9 "CI gate 9: the external parity suite" "Scripts/ci.sh --strict --gat
 item self-tests "the self-tests of the scripts, the slow ones too" "Scripts/tests/run-all.sh --slow"
 item function-effects "the C target's non-blocking functions, with function-effect errors (RT-1, E-32)" "Scripts/check-function-effects.sh"
 item perf-annotations "the Swift leaf loops with the performance annotations on (RT-7, WP-015)" "Scripts/check-perf-annotations.sh"
+item disassembly "the toolkit's per-element callers make no call inside a loop (WP-113, checked in the benchmark's disassembly)" "Scripts/check-disassembly.sh"
 item spec-crosscheck "the mechanical cross-check of the specification (§13.1)" "Scripts/spec-crosscheck.sh"
 item docs-build "the documentation builds without a warning (WP-901b)" "Scripts/docs.sh --build"
 item golden-reproduce "the pinned oracles make the committed golden vectors again" "Scripts/golden.sh --reproduce"

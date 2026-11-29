@@ -135,7 +135,7 @@ public struct ScalarTrack: Hashable, Sendable, MATLABExportable {
             .vector("values", frames.map { $0.value })
             .vector("confidence", frames.map { $0.confidence })
         guard !frames.isEmpty else { return script }
-        return script
+        return try script
             .subplot(2, 1, 1)
             .plot("times", "values")
             .xlabel("time (s)")
@@ -184,7 +184,7 @@ extension InversionReport: MATLABExportable {
             .vector("reconstruction", roundTrip.reconstruction)
         let position = isFrames ? "0:numel(original)-1" : "(0:numel(original)-1) / sample_rate"
         let frequency = isFrames ? "(0:numel(original)-1) / numel(original)" : "(0:numel(original)-1) * sample_rate / numel(original)"
-        return script
+        return try script
             .subplot(3, 1, 1)
             .plot(position, "original")
             .hold()

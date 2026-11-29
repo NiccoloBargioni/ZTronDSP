@@ -25,6 +25,9 @@ public struct ScalarFrame: Hashable, Sendable {
 
 /// A vector of real numbers: a real-valued spectrum, a cepstrum, chroma, lags, a tempogram
 /// column. A borrowed view, valid for the call that delivers it; copy what must outlive it.
+/// It is not `Sendable`, so a `@Sendable` closure cannot capture one. The closure of `Task { }`
+/// or `Task.detached { }` is `sending`, though, and the compiler lets it take a frame: never hand
+/// a frame to a task, which would read it after the call.
 ///
 /// Usable on any thread for the length of that call, the analysis thread included; it does
 /// not allocate.
@@ -49,7 +52,9 @@ public struct RealFrame {
 }
 
 /// A vector of complex numbers in split form: a complex spectrum. A borrowed view, valid for
-/// the call that delivers it.
+/// the call that delivers it. It is not `Sendable`, so a `@Sendable` closure cannot capture one.
+/// The closure of `Task { }` or `Task.detached { }` is `sending`, though, and the compiler lets
+/// it take a frame: never hand a frame to a task, which would read it after the call.
 ///
 /// Usable on any thread for the length of that call, the analysis thread included; it does
 /// not allocate.
@@ -77,7 +82,9 @@ public struct ComplexFrame {
 }
 
 /// (min, max) pairs of a waveform, one pair per reduction bucket. A borrowed view, valid for
-/// the call that delivers it.
+/// the call that delivers it. It is not `Sendable`, so a `@Sendable` closure cannot capture one.
+/// The closure of `Task { }` or `Task.detached { }` is `sending`, though, and the compiler lets
+/// it take a frame: never hand a frame to a task, which would read it after the call.
 ///
 /// Usable on any thread for the length of that call, the analysis thread included; it does
 /// not allocate.
@@ -135,7 +142,10 @@ public enum FrameFormat: Hashable, Sendable {
 /// `FeatureSink` receive (§5.11.1).
 ///
 /// A frame is a borrowed view, valid for the call that delivers it, with its index and its
-/// time in seconds since the session started (§5.2). The typed accessors return `nil` when
+/// time in seconds since the session started (§5.2). It is not `Sendable`, so a `@Sendable`
+/// closure cannot capture one. The closure of `Task { }` or `Task.detached { }` is `sending`,
+/// though, and the compiler lets it take a frame: never hand a frame to a task, which would read
+/// it after the call. The typed accessors return `nil` when
 /// the frame is of another kind. Reading a frame allocates nothing; it may be read on any
 /// thread for the length of that call, the analysis thread included.
 public struct FrameView {

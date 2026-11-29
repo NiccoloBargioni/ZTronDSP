@@ -1,4 +1,5 @@
 % Pole-zero map of a second-order section
+% Written by the writer
 fs = 48000;
 w = [0.125 0.25 0.5 1];
 g = [1 0.5 0.25];
@@ -6,6 +7,9 @@ p = [0.5+0.5i 0.5-0.5i];
 H = [1 2 3 4; 5 6 7 8];
 S = [0 0.5; 1 1.5; 2 2.5];
 d = [1 NaN 3];
+q = complex([1 1 -0 1 NaN], [NaN -Inf 1 -0 1]);
+E = zeros(0, 3);
+F = zeros(2, 0);
 subplot(2, 2, 1);
 plot(w, 20*log10(abs(H(1,:))), 'r--');
 hold on;

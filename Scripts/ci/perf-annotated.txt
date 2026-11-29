@@ -1,0 +1,24 @@
+# The pure-Swift leaf loops that carry `@_noAllocation @_noLocks` behind the build setting
+# ZTRONDSP_PERF_ANNOTATIONS (RT-7, layer 2). One line per function: path | function [| count].
+# Scripts/check-perf-annotations.sh fails when a listed function lacks the block, or an
+# unlisted one has it.
+Sources/ZTronDSPCore/Toolkit/Vector.swift | scale
+Sources/ZTronDSPCore/Toolkit/Vector.swift | add
+Sources/ZTronDSPCore/Toolkit/Vector.swift | subtract
+Sources/ZTronDSPCore/Toolkit/Vector.swift | multiply
+Sources/ZTronDSPCore/Toolkit/Vector.swift | clip
+Sources/ZTronDSPCore/Toolkit/Vector.swift | sum
+Sources/ZTronDSPCore/Toolkit/Vector.swift | dot
+Sources/ZTronDSPCore/Toolkit/Vector.swift | meanSquare
+Sources/ZTronDSPCore/Toolkit/Vector.swift | minimum
+Sources/ZTronDSPCore/Toolkit/Vector.swift | maximum
+Sources/ZTronDSPCore/Toolkit/Vector.swift | sumSIMD
+Sources/ZTronDSPCore/Toolkit/Vector.swift | dotSIMD
+Sources/ZTronDSPCore/Toolkit/Vector.swift | meanSquareSIMD
+Sources/ZTronDSPCore/Toolkit/Vector.swift | minimumSIMD
+Sources/ZTronDSPCore/Toolkit/Vector.swift | maximumSIMD
+Sources/ZTronDSPAnalysis/Nodes/ConstantQNodes.swift | multiply
+Sources/ZTronDSPCore/Toolkit/RateChange.swift | subsample
+Sources/ZTronDSPCore/Toolkit/RateChange.swift | upsample
+Sources/ZTronDSPCore/Toolkit/Ramp.swift | render
+Sources/ZTronDSPCore/Toolkit/Ramp.swift | flushSmallState | 2

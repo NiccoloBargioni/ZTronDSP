@@ -3,7 +3,10 @@ import Darwin
 /// A block of audio: one buffer of Float32 samples per channel, non-interleaved (§6.1).
 ///
 /// A block is a borrowed view. It owns nothing and is valid for the call that hands it over:
-/// a stage that needs samples later copies them. Blocks are not `Sendable`.
+/// a stage that needs samples later copies them. It is not `Sendable`, so a `@Sendable` closure
+/// cannot capture one. The closure of `Task { }` or `Task.detached { }` is `sending`, though, and
+/// the compiler lets it take a block: never hand a block to a task, which would use it after the
+/// call.
 ///
 /// Threading: reading and writing through a block allocates nothing; it is what
 /// `SampleProcessor.process(_:)` and `PullSampleSource.render(into:)` receive on the analysis
@@ -18,6 +21,8 @@ public struct AudioBlock {
 
     /// Wraps `channelCount` channel pointers, each with room for `capacity` frames, of which
     /// the first `frameCount` hold samples. The table and the channels must outlive the block.
+    /// A negative `channelCount` or `capacity` counts as 0, and `frameCount` is clamped to
+    /// `0 … capacity`; nothing is reported.
     @inlinable
     public init(channels: UnsafePointer<UnsafeMutablePointer<Float>?>, channelCount: Int, capacity: Int, frameCount: Int) {
         self.table = channels

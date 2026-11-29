@@ -10,6 +10,11 @@
 /// leaves it unchanged, and adding one to any vector gives the replacement's values. An
 /// interpolation `from + (to − from) · t` therefore yields `to` at once, for every `t`.
 ///
+/// The arithmetic is `Double`'s, value by value, and refuses nothing. A NaN or an infinite
+/// value goes through `+`, `−` and `scaled(by:)` as it does there (∞ − ∞ and 0 · ∞ are NaN),
+/// and `magnitudeSquared` is then NaN or +∞. Such a value comes from a stage stated with one
+/// (see `Frequency.animatableValue`) or from a vector built by hand.
+///
 /// An immutable value, usable on any thread. The arithmetic allocates the vector it returns.
 public struct ParameterVector: Hashable, Sendable {
     /// The values, in the order of the stages.
@@ -28,7 +33,11 @@ public struct ParameterVector: Hashable, Sendable {
         self.isReplacement = true
     }
 
-    /// The vector with no values.
+    /// The vector with no values: the identity of the vectors of length 0, and of no other
+    /// length. For a longer vector `a`, `a + .zero` is `.zero`, since a sum of unequal lengths
+    /// is its right-hand side; `.zero + a` is `a`; and `a − .zero` is a replacement that stands
+    /// for `a` (ANI-4). An animation's zero of a given length is
+    /// `ParameterVector([Double](repeating: 0, count: n))`.
     public static let zero = ParameterVector()
 
     /// The number of values.

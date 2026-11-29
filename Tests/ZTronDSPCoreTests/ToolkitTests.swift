@@ -75,6 +75,104 @@ struct VectorElementwiseTests {
         #expect(Array(native[1 ... 3]) == [1, 0, 0.5])
     }
 
+    /// The thirteen values a comparison can tell apart: signs, zeros, subnormals, infinities and
+    /// NaN (CR-037).
+    private static let specialValues: [Float] = [-.infinity, -2, -1, -0.5, -0.0, 0, 0.5, 1, 2, .infinity, .nan,
+                                                 .leastNonzeroMagnitude, -.leastNonzeroMagnitude]
+
+    /// The rule of SEL-6 as CR-037 states it: where either result is NaN, both are, of any sign
+    /// and payload; otherwise the bits are the same.
+    private static func agree(_ x: Float, _ y: Float) -> Bool {
+        x.isNaN || y.isNaN ? x.isNaN && y.isNaN : x.bitPattern == y.bitPattern
+    }
+
+    /// `source` clipped by each implementation: native, vDSP, automatic.
+    private func clipped(_ source: [Float], low: Float, high: Float) -> [(String, [Float])] {
+        let count = source.count
+        return [
+            ("native", withBuffers(source, source) { a, _, out in Vector.Native.clip(a, low: low, high: high, into: out, count: count) }.1),
+            ("vDSP", withBuffers(source, source) { a, _, out in Vector.Accelerated.clip(a, low: low, high: high, into: out, count: count) }.1),
+            ("automatic", withBuffers(source, source) { a, _, out in Vector.clip(a, low: low, high: high, into: out, count: count) }.1),
+        ]
+    }
+
+    @Test func clipAgreesBitForBitInEveryClassOfInput() {
+        let values = Self.specialValues
+        var disagreements = 0
+        var first: [String] = []
+        // 1 000 lies above the crossover of 512, so the automatic form takes vDSP there.
+        for count in [0, 1, 7, 8, 9, 1_000] {
+            let source = (0 ..< count).map { values[$0 % values.count] }
+            for low in values {
+                for high in values {
+                    let results = clipped(source, low: low, high: high)
+                    let native = results[0].1, accelerated = results[1].1, automatic = results[2].1
+                    var index = 0
+                    while index < count {
+                        if !Self.agree(native[index], accelerated[index]) || !Self.agree(automatic[index], accelerated[index]) {
+                            disagreements += 1
+                            if first.count < 8 {
+                                first.append("clip(\(source[index]), low: \(low), high: \(high)), length \(count): native \(native[index]), vDSP \(accelerated[index]), automatic \(automatic[index])")
+                            }
+                        }
+                        index += 1
+                    }
+                }
+            }
+        }
+        #expect(disagreements == 0, "the first of them: \(first)")
+
+        for (name, result) in clipped([-0.0], low: 0, high: 1) {
+            let bits = result.map { $0.bitPattern }
+            #expect(bits == [0x0000_0000], "\(name): −0 raised to a low bound of +0 is +0")
+        }
+        for (name, result) in clipped([0.0], low: -1, high: -0.0) {
+            let bits = result.map { $0.bitPattern }
+            #expect(bits == [0x8000_0000], "\(name): +0 lowered to a high bound of −0 is −0")
+        }
+        for (name, result) in clipped(values, low: 1, high: -1) {
+            let wrong = zip(values, result).filter { pair in pair.0.isNaN ? !pair.1.isNaN : pair.1 != -1 }
+            #expect(wrong.isEmpty, "\(name): crossed bounds give the high bound, −1, for every value but NaN")
+        }
+        let nanBounds: [(Float, Float)] = [(.nan, 1), (-1, .nan), (.nan, .nan)]
+        for (low, high) in nanBounds {
+            for (name, result) in clipped(values, low: low, high: high) {
+                let numbers = result.filter { value in !value.isNaN }
+                #expect(numbers.isEmpty, "\(name): low \(low) and high \(high) give NaN for every element")
+            }
+        }
+    }
+
+    @Test func theArithmeticPrimitivesAgreeBitForBitOnSpecialValues() {
+        let values = Self.specialValues
+        // Every value against every value: a holds each value 13 times, b the 13 values in turn.
+        let a = values.flatMap { value in [Float](repeating: value, count: values.count) }
+        let b = (0 ..< a.count).map { values[$0 % values.count] }
+        let count = a.count
+        var disagreements: [String] = []
+        func compare(_ name: String, _ x: [Float], _ y: [Float], native: [Float], accelerated: [Float]) {
+            var index = 0
+            while index < count {
+                if !Self.agree(native[index], accelerated[index]) {
+                    disagreements.append("\(name)(\(x[index]), \(y[index])): native \(native[index]), vDSP \(accelerated[index])")
+                }
+                index += 1
+            }
+        }
+        for factor in values {
+            compare("scale", b, [Float](repeating: factor, count: count),
+                    native: withBuffers(b, b) { source, _, out in Vector.Native.scale(source, by: factor, into: out, count: count) }.1,
+                    accelerated: withBuffers(b, b) { source, _, out in Vector.Accelerated.scale(source, by: factor, into: out, count: count) }.1)
+        }
+        compare("add", a, b, native: withBuffers(a, b) { Vector.Native.add($0, $1, into: $2, count: count) }.1,
+                accelerated: withBuffers(a, b) { Vector.Accelerated.add($0, $1, into: $2, count: count) }.1)
+        compare("subtract", a, b, native: withBuffers(a, b) { Vector.Native.subtract($0, $1, into: $2, count: count) }.1,
+                accelerated: withBuffers(a, b) { Vector.Accelerated.subtract($0, $1, into: $2, count: count) }.1)
+        compare("multiply", a, b, native: withBuffers(a, b) { Vector.Native.multiply($0, $1, into: $2, count: count) }.1,
+                accelerated: withBuffers(a, b) { Vector.Accelerated.multiply($0, $1, into: $2, count: count) }.1)
+        #expect(disagreements.isEmpty, "\(disagreements.count) disagree; the first: \(disagreements.prefix(8))")
+    }
+
     @Test func operationsWorkInPlace() {
         let (a, b) = signals(700)
         for count in [40, 700] {
@@ -139,7 +237,8 @@ struct VectorReductionTests {
     func implementationsAgreeWithinTenToTheMinusSix(count: Int) {
         let a = TestSignal.whiteNoise(count: count, seed: 114, amplitude: 2).map { $0 + 0.75 }
         let b = TestSignal.whiteNoise(count: count, seed: 1_140, amplitude: 2).map { $0 + 0.5 }
-        // References in double precision.
+        // References in double precision, at lengths up to 1 025 (the lengths of WP-114's row;
+        // CR-028 bounds the longer ones).
         let sum = a.reduce(0.0) { $0 + Double($1) }
         let dot = zip(a, b).reduce(0.0) { $0 + Double($1.0) * Double($1.1) }
         let meanSquare = count == 0 ? 0 : a.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(count)
@@ -174,6 +273,91 @@ struct VectorReductionTests {
             for (name, value) in [("native", Vector.Native.maximum(pa, count: count)), ("SIMD", Vector.Native.maximumSIMD(pa, count: count)),
                                   ("vDSP", Vector.Accelerated.maximum(pa, count: count)), ("automatic", Vector.maximum(pa, count: count))] {
                 #expect(Double(value) == maximum, "\(name) maximum of \(count)")
+            }
+        }
+    }
+
+    /// Two implementations of a reduction agree within max(10⁻⁶, n·2⁻²³) of the sum of the
+    /// magnitudes of its terms, at the lengths of CR-028's evidence (SEL-6 as CR-028 words it).
+    @Test(arguments: [4_096, 16_384, 65_536])
+    func implementationsAgreeWithinTheBoundOfCR028(count: Int) {
+        let constant = ([Float](repeating: 0.1, count: count), [Float](repeating: 0.2, count: count))
+        let sine = ((0 ..< count).map { Float(0.5 + 0.25 * sin(2 * Double.pi * 440 * Double($0) / 48_000)) },
+                    (0 ..< count).map { Float(0.5 + 0.25 * cos(2 * Double.pi * 440 * Double($0) / 48_000)) })
+        let noise = (TestSignal.whiteNoise(count: count, seed: 114, amplitude: 1), TestSignal.whiteNoise(count: count, seed: 115, amplitude: 1))
+        let bound = max(1e-6, Double(count) * 0x1p-23)
+        let signals: [(String, ([Float], [Float]))] = [("a constant 0.1", constant), ("a sine", sine), ("noise", noise)]
+        for (signal, (a, b)) in signals {
+            // M, the sum of the magnitudes of the terms, in double precision: a[i] for the sum,
+            // a[i]·b[i] for the dot product, a[i]²/n for the mean square.
+            let sumTerms = a.reduce(0.0) { $0 + abs(Double($1)) }
+            let dotTerms = zip(a, b).reduce(0.0) { $0 + abs(Double($1.0) * Double($1.1)) }
+            let meanSquareTerms = a.reduce(0.0) { $0 + Double($1) * Double($1) / Double(count) }
+            _ = withBuffers(a, b) { pa, pb, _ in
+                let reductions: [(String, Double, [(String, Float)])] = [
+                    ("sum", sumTerms, [("native", Vector.Native.sum(pa, count: count)), ("8-lane", Vector.Native.sumSIMD(pa, count: count)),
+                                       ("vDSP", Vector.Accelerated.sum(pa, count: count)), ("automatic", Vector.sum(pa, count: count))]),
+                    ("dot product", dotTerms, [("native", Vector.Native.dot(pa, pb, count: count)), ("8-lane", Vector.Native.dotSIMD(pa, pb, count: count)),
+                                               ("vDSP", Vector.Accelerated.dot(pa, pb, count: count)), ("automatic", Vector.dot(pa, pb, count: count))]),
+                    ("mean square", meanSquareTerms, [("native", Vector.Native.meanSquare(pa, count: count)), ("8-lane", Vector.Native.meanSquareSIMD(pa, count: count)),
+                                                      ("vDSP", Vector.Accelerated.meanSquare(pa, count: count)), ("automatic", Vector.meanSquare(pa, count: count))]),
+                ]
+                for (reduction, terms, forms) in reductions {
+                    let limit = bound * terms
+                    var first = 0
+                    while first < forms.count {
+                        var second = first + 1
+                        while second < forms.count {
+                            let difference = abs(Double(forms[first].1) - Double(forms[second].1))
+                            #expect(difference <= limit, "\(reduction), \(forms[first].0) against \(forms[second].0), \(signal), n = \(count): they differ by \(difference), the bound is \(limit)")
+                            second += 1
+                        }
+                        first += 1
+                    }
+                }
+            }
+        }
+    }
+
+    /// An extreme planted at each of the eight lanes, in the middle and at the end is found by
+    /// every form of the minimum and of the maximum (B-24).
+    @Test func everyLaneOfTheExtremesIsCompared() {
+        for count in [8, 9, 15, 16, 17, 64, 65, 513, 1_025] {
+            let base = TestSignal.whiteNoise(count: count, seed: 24, amplitude: 1)
+            let positions = Set([0, 1, 2, 3, 4, 5, 6, 7, count / 2, count - 2, count - 1].filter { $0 >= 0 && $0 < count }).sorted()
+            for position in positions {
+                for planted: Float in [-100, 100] {
+                    var source = base
+                    source[position] = planted
+                    _ = withBuffers(source, source) { pa, _, _ in
+                        let forms: [(String, Float)] = planted < 0
+                            ? [("native minimum", Vector.Native.minimum(pa, count: count)), ("8-lane minimum", Vector.Native.minimumSIMD(pa, count: count)),
+                               ("vDSP minimum", Vector.Accelerated.minimum(pa, count: count)), ("automatic minimum", Vector.minimum(pa, count: count))]
+                            : [("native maximum", Vector.Native.maximum(pa, count: count)), ("8-lane maximum", Vector.Native.maximumSIMD(pa, count: count)),
+                               ("vDSP maximum", Vector.Accelerated.maximum(pa, count: count)), ("automatic maximum", Vector.maximum(pa, count: count))]
+                        for (name, value) in forms {
+                            #expect(value == planted, "\(name) of \(count) elements, \(planted) at \(position)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Of zeros of both signs, either may come back: the contract states only that the extreme is
+    /// a zero, and every form keeps it (A-32).
+    @Test func ofZerosOfBothSignsEitherMayComeBack() {
+        let zeros: [Float] = (0 ..< 1_000).map { $0 % 2 == 0 ? 0 : -0.0 }
+        let count = zeros.count
+        _ = withBuffers(zeros, zeros) { pa, _, _ in
+            let extremes: [(String, Float)] = [
+                ("native minimum", Vector.Native.minimum(pa, count: count)), ("8-lane minimum", Vector.Native.minimumSIMD(pa, count: count)),
+                ("vDSP minimum", Vector.Accelerated.minimum(pa, count: count)), ("automatic minimum", Vector.minimum(pa, count: count)),
+                ("native maximum", Vector.Native.maximum(pa, count: count)), ("8-lane maximum", Vector.Native.maximumSIMD(pa, count: count)),
+                ("vDSP maximum", Vector.Accelerated.maximum(pa, count: count)), ("automatic maximum", Vector.maximum(pa, count: count)),
+            ]
+            for (name, value) in extremes {
+                #expect(value == 0, "\(name) of zeros of both signs")
             }
         }
     }
@@ -259,9 +443,44 @@ struct CrossoverTableTests {
         #expect(table.implementation(for: .elementwise, size: 4, requested: .metal) == .native)
         #expect(table.implementation(for: .elementwise, size: 4_096, requested: .metal) == .accelerate)
         #expect(table.implementation(for: .median, size: 4, requested: .metal) == .metal)
-        // The median has no Accelerate implementation: a forced .accelerate keeps it on the CPU.
-        #expect(table.implementation(for: .median, size: 1 << 30, requested: .accelerate) == .native)
+        // The median has no Accelerate implementation: a forced .accelerate leaves it automatic (SEL-2).
+        #expect(table.implementation(for: .median, size: 1 << 30, requested: .accelerate) == .metal)
         #expect(table.implementation(for: .median, size: 4, requested: .accelerate) == .native)
+    }
+
+    @Test func everyForcedChoiceFollowsSection74() {
+        // The implementations of §7.4, by hand: the median runs on CPU lanes or on the GPU, every
+        // other primitive natively or on Accelerate. A forced choice the primitive lacks stays
+        // automatic (SEL-2).
+        func implementations(of primitive: Primitive) -> Set<Implementation> {
+            primitive == .median ? [.native, .metal] : [.native, .accelerate]
+        }
+        let table = CrossoverTable.shipped
+        for primitive in Primitive.allCases {
+            for size in [1, 4, 512, 1 << 20, 1 << 26, 1 << 30] {
+                let automatic = table.implementation(for: primitive, size: size, requested: .automatic)
+                for requested in Implementation.allCases {
+                    let expected = requested == .automatic || !implementations(of: primitive).contains(requested) ? automatic : requested
+                    #expect(table.implementation(for: primitive, size: size, requested: requested) == expected, "\(primitive) at \(size), requested \(requested)")
+                }
+            }
+        }
+    }
+
+    @Test func aTableMissingAFigureDecodesWithItsShippedValue() throws {
+        let decoder = JSONDecoder()
+        #expect(try decoder.decode(CrossoverTable.self, from: Data("{}".utf8)) == .shipped)
+        #expect(try decoder.decode(CrossoverTable.self, from: Data(#"{"elementwise": 7}"#.utf8)) == CrossoverTable(elementwise: 7))
+        let table = CrossoverTable(elementwise: 300, reductionSIMD: 8, convolutionFFTFactor: 2.5, medianGPU: 1 << 20)
+        #expect(try decoder.decode(CrossoverTable.self, from: JSONEncoder().encode(table)) == table)
+        #expect(throws: DecodingError.self) { try decoder.decode(CrossoverTable.self, from: Data(#"{"elementwise": "many"}"#.utf8)) }
+    }
+
+    @Test func aNegativeFigureCountsAsZero() throws {
+        #expect(CrossoverTable(elementwise: -5).elementwise == 0)
+        #expect(CrossoverTable(elementwise: -5) == CrossoverTable(elementwise: 0))
+        #expect(CrossoverTable(convolutionFFTFactor: -2).convolutionFFTFactor == 0)
+        #expect(try JSONDecoder().decode(CrossoverTable.self, from: Data(#"{"medianGPU": -1}"#.utf8)).medianGPU == 0)
     }
 
     @Test func theConvolutionCostModelPrefersTheFFTForLongInputs() {
@@ -348,8 +567,9 @@ struct CrossoverTableTests {
 
 @Suite("Padding and transform lengths (WP-116)")
 struct PaddingTests {
-    /// The documented lengths, written out independently of the rule under test (E-09).
-    private var documented: Set<Int> {
+    /// The DCT's lengths, written out independently of the rule under test (E-09): f·2ⁿ with f of
+    /// 1, 3, 5 or 15 and n ≥ 4, as `vDSP.h` lists the DCT's lengths.
+    private var cosineLengths: Set<Int> {
         var result = Set<Int>()
         for factor in [1, 3, 5, 15] {
             var power = 16
@@ -361,38 +581,47 @@ struct PaddingTests {
         return result
     }
 
+    /// The transform's lengths: every power of two from 2 as well (§6.4.1).
+    private var transformLengths: Set<Int> { cosineLengths.union([2, 4, 8]) }
+
     @Test func theRuleMatchesTheDocumentedLengthsUpTo4096() {
-        let expected = documented
+        let expected = transformLengths
         for length in -4 ... 4_096 {
             #expect(DSP.isFastLength(length) == expected.contains(length), "\(length)")
         }
-        #expect(expected.count == 27, "9 powers of two, 7 of 3·2ⁿ, 6 of 5·2ⁿ, 5 of 15·2ⁿ")
-        for length in [16, 48, 80, 240, 1_024, 4_096, 64, 128] { #expect(DSP.isFastLength(length)) }
-        for length in [0, 1, 2, 8, 12, 18, 20, 24, 26, 30, 40, 1_000, 3_072 + 1] { #expect(!DSP.isFastLength(length), "\(length)") }
+        #expect(expected.count == 30 && cosineLengths.count == 27, "12 powers of two, 7 of 3·2ⁿ, 6 of 5·2ⁿ, 5 of 15·2ⁿ; the DCT's are the same less 2, 4 and 8")
+        for length in [2, 4, 8, 16, 48, 80, 240, 1_024, 4_096, 64, 128] { #expect(DSP.isFastLength(length), "\(length)") }
+        for length in [0, 1, 3, 6, 10, 12, 18, 20, 24, 26, 30, 40, 1_000, 3_072 + 1] { #expect(!DSP.isFastLength(length), "\(length)") }
         #expect(DSP.isFastLength(3_072), "complex 3 072 of E-07 is 3 · 2¹⁰")
         #expect(DSP.isFastLength(65_536) && DSP.isFastLength(15 << 20) && !DSP.isFastLength(7 << 10))
+        #expect(DSP.isFastLength(1 << 62) && DSP.isFastLength(15 << 59) && !DSP.isFastLength(.max) && !DSP.isFastLength(.min))
     }
 
     @Test func theRuleIsArithmeticAndCreatesNothing() {
-        // A transform setup allocates; the rule must not (E-09: a setup is never created to find out).
+        // A transform setup allocates; the rule must not (E-09: a setup is never created to find
+        // out), and neither must the next and the previous fast length (B-25).
         expectNoAllocations {
             var length = 1
             var admitted = 0
             while length <= 4_096 {
                 if DSP.isFastLength(length) { admitted += 1 }
+                admitted &+= DSP.nextFastLength(length) &+ (DSP.previousFastLength(length) ?? 0)
                 length += 1
             }
             Benchmark.blackHole(admitted)
         }
     }
 
-    /// The other direction: every length the rule admits is one vDSP really accepts. Setups are
-    /// created for admitted lengths only, which is what the rule exists to guarantee.
+    /// The other direction: every length the rule admits is one vDSP really accepts, the real DFT
+    /// for the transform's lengths and the DCT for its own. Setups are created for admitted
+    /// lengths only, which is what the rule exists to guarantee.
     @Test func everyAdmittedLengthHasATransformSetup() {
-        for length in documented.sorted() {
+        for length in transformLengths.sorted() {
             let real = vDSP_DFT_zrop_CreateSetup(nil, vDSP_Length(length), .FORWARD)
             #expect(real != nil, "real DFT of \(length)")
             if let real { vDSP_DFT_DestroySetup(real) }
+        }
+        for length in cosineLengths.sorted() {
             let cosine = vDSP_DCT_CreateSetup(nil, vDSP_Length(length), .II)
             #expect(cosine != nil, "DCT-II of \(length)")
             if let cosine { vDSP_DFT_DestroySetup(cosine) }
@@ -400,19 +629,31 @@ struct PaddingTests {
     }
 
     @Test func nextAndPreviousFastLengths() {
-        #expect(DSP.nextFastLength(-5) == 16 && DSP.nextFastLength(0) == 16 && DSP.nextFastLength(16) == 16)
+        #expect(DSP.nextFastLength(-5) == 2 && DSP.nextFastLength(0) == 2 && DSP.nextFastLength(1) == 2 && DSP.nextFastLength(2) == 2)
+        #expect(DSP.nextFastLength(3) == 4 && DSP.nextFastLength(5) == 8 && DSP.nextFastLength(9) == 16 && DSP.nextFastLength(16) == 16)
         #expect(DSP.nextFastLength(17) == 32 && DSP.nextFastLength(33) == 48 && DSP.nextFastLength(49) == 64)
         #expect(DSP.nextFastLength(1_000) == 1_024 && DSP.nextFastLength(1_025) == 1_280 && DSP.nextFastLength(2_047) == 2_048)
         #expect(DSP.nextFastLength(4_097) == 5_120)
-        #expect(DSP.previousFastLength(15) == nil && DSP.previousFastLength(16) == 16 && DSP.previousFastLength(1_000) == 960)
-        #expect(DSP.previousFastLength(4_095) == 3_840 && DSP.previousFastLength(47) == 32)
-        let expected = documented.sorted()
-        for length in 1 ... 4_096 {
+        #expect(DSP.previousFastLength(1) == nil && DSP.previousFastLength(-5) == nil)
+        #expect(DSP.previousFastLength(2) == 2 && DSP.previousFastLength(3) == 2 && DSP.previousFastLength(15) == 8 && DSP.previousFastLength(16) == 16)
+        #expect(DSP.previousFastLength(1_000) == 960 && DSP.previousFastLength(4_095) == 3_840 && DSP.previousFastLength(47) == 32)
+        let expected = transformLengths.sorted()
+        var length = 1
+        while length <= 4_096 {
             let next = DSP.nextFastLength(length)
             #expect(next == expected.first { $0 >= length }, "next of \(length)")
-            #expect(DSP.isFastLength(next))
+            #expect(DSP.isFastLength(next), "next of \(length) is \(next)")
             #expect(DSP.previousFastLength(length) == expected.last { $0 <= length }, "previous of \(length)")
+            length += 1
         }
+    }
+
+    @Test func theTopOfTheRangeIsStated() {
+        let top = 15 << 59
+        #expect(DSP.isFastLength(top))
+        #expect(DSP.nextFastLength(top) == top && DSP.nextFastLength(1 << 62) == 1 << 62)
+        #expect(DSP.nextFastLength(top + 1) == .max && DSP.nextFastLength(.max) == .max && !DSP.isFastLength(.max))
+        #expect(DSP.previousFastLength(.max) == top && DSP.previousFastLength(top - 1) == 3 << 61)
     }
 
     @Test func paddingMatchesItsDefinitionForBothPlacements() {
@@ -528,6 +769,61 @@ struct RateChangeTests {
                 phase = result.nextPhase
                 upsample(UnsafePointer(source.baseAddress), count: 512, by: 4, into: destination.baseAddress)
                 round += 1
+            }
+        }
+    }
+
+    /// A factor near `Int.max` is a valid factor: one sample or none, and no trap (A-38, B-10).
+    @Test func aHugeFactorIsAValidFactor() {
+        let three: [Float] = [1, 2, 3]
+        #expect(subsampled(three, by: .max, phase: 1) == [2])
+        #expect(subsampled(three, by: .max) == [1])
+        #expect(subsampled(three, by: .max, phase: -1) == [])
+        #expect(subsampled(three, by: .max, phase: .min) == [])
+        #expect(subsampled(three, by: .max, phase: .min + 2) == [2])
+        #expect(subsampled((0 ..< 10).map(Float.init), by: Int.max / 2 + 1, phase: 3) == [3])
+    }
+
+    /// The pointer form keeps to its room for a factor near `Int.max` (A-39, B-10). Source and
+    /// destination are passed at offset 1 of larger arrays, so that a read or a write past them
+    /// lands where the test sees it.
+    @Test func thePointerFormStaysInsideItsRoomForAHugeFactor() {
+        let source: [Float] = [99] + (0 ..< 10).map(Float.init) + [99]
+        var destination = [Float](repeating: -7, count: 9)
+        let first = source.withUnsafeBufferPointer { from in
+            destination.withUnsafeMutableBufferPointer { to in
+                subsample(from.baseAddress! + 1, count: 10, by: .max, phase: 5, into: to.baseAddress! + 1)
+            }
+        }
+        #expect(first.written == 1 && first.nextPhase == Int.max - 5)
+        #expect(destination == [-7, 5, -7, -7, -7, -7, -7, -7, -7])
+        var fresh = [Float](repeating: -7, count: 9)
+        let second = source.withUnsafeBufferPointer { from in
+            fresh.withUnsafeMutableBufferPointer { to in
+                subsample(from.baseAddress! + 1, count: 3, by: .max, phase: 1, into: to.baseAddress! + 1)
+            }
+        }
+        #expect(second.written == 1 && second.nextPhase == Int.max - 2)
+        #expect(fresh == [-7, 1, -7, -7, -7, -7, -7, -7, -7])
+    }
+
+    /// One phase rule for both forms: a phase outside `0 ..< factor` is wrapped into it (A-40, B-9).
+    @Test func bothFormsWrapAPhaseAlike() {
+        let samples = (0 ..< 10).map(Float.init)
+        for factor in [1, 2, 3, 4, 5, 7, 0, -2] {
+            let step = max(factor, 1)
+            for phase in -3 * step ... 3 * step {
+                let wrapped = ((phase % step) + step) % step
+                let expected = stride(from: wrapped, to: 10, by: step).map(Float.init)
+                #expect(subsampled(samples, by: factor, phase: phase) == expected, "factor \(factor), phase \(phase)")
+                var destination = [Float](repeating: -1, count: 10)
+                let result = samples.withUnsafeBufferPointer { from in
+                    destination.withUnsafeMutableBufferPointer { to in
+                        subsample(from.baseAddress!, count: 10, by: factor, phase: phase, into: to.baseAddress!)
+                    }
+                }
+                #expect(Array(destination.prefix(result.written)) == expected, "factor \(factor), phase \(phase)")
+                #expect(result.nextPhase == wrapped + expected.count * step - 10, "factor \(factor), phase \(phase)")
             }
         }
     }

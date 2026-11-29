@@ -1,52 +1,59 @@
 import Darwin
 
 extension DSP {
-    /// Whether the transform backend accepts a length: `f · 2ⁿ` with `f` in 1, 3, 5, 15 and
-    /// `n ≥ 4` (§6.4.1). The answer is arithmetic. A transform setup is never created to find
-    /// out: doing so crashes for some lengths (E-09).
+    /// Whether the transform backend accepts a length (§6.4.1): a power of two from 2 on, or
+    /// `f · 2ⁿ` with `f` of 3, 5 or 15 and `n ≥ 4`, as `vDSP.h` lists the lengths of
+    /// `vDSP_DFT_zrop_CreateSetup`. The answer is arithmetic. A transform setup is never created
+    /// to find out: doing so crashes for some lengths (E-09).
     ///
-    /// The same rule admits a length for the DCT behind the cepstral coefficients (§6.6). Usable on
-    /// any thread, the analysis thread included; it does not allocate.
+    /// The DCT behind the cepstral coefficients (§6.6) takes fewer: `vDSP.h` lists `f · 2ⁿ` with
+    /// `f` of 1, 3, 5 or 15 and `n ≥ 4`, that is, a fast length of at least 16. Usable on any
+    /// thread, the analysis thread included; it does not allocate.
     public static func isFastLength(_ length: Int) -> Bool {
-        guard length >= 16 else { return false }
+        guard length >= 2 else { return false }
         let twos = length.trailingZeroBitCount
-        guard twos >= 4 else { return false }
         let odd = length >> twos
-        return odd == 1 || odd == 3 || odd == 5 || odd == 15
+        if odd == 1 { return true }
+        return twos >= 4 && (odd == 3 || odd == 5 || odd == 15)
     }
 
-    /// The smallest fast length at or above `length`; 16 for anything smaller. Usable on any
-    /// thread; it may allocate (the list of factors it tries), so it is a design-time call, not one
-    /// for the analysis thread.
+    /// The smallest fast length at or above `length`; 2 for anything smaller. Above 15 · 2⁵⁹,
+    /// the largest fast length an `Int` holds, there is none, and it returns `Int.max`, which
+    /// is not one. Usable on any thread, the analysis thread included; it does not allocate.
     public static func nextFastLength(_ length: Int) -> Int {
-        guard length > 16 else { return 16 }
-        // The candidates are f · 2ⁿ for the four factors: take the smallest that reaches `length`.
-        var best = Int.max
-        for factor in [1, 3, 5, 15] {
-            var candidate = factor * 16
-            while candidate < length {
-                let (doubled, overflow) = candidate.multipliedReportingOverflow(by: 2)
-                if overflow { candidate = Int.max; break }
-                candidate = doubled
-            }
-            best = min(best, candidate)
-        }
-        return best
+        guard length > 2 else { return 2 }
+        // The candidates are the first doubling of 2, 3 · 16, 5 · 16 and 15 · 16 that reaches `length`.
+        return min(min(firstDoubling(of: 2, reaching: length), firstDoubling(of: 48, reaching: length)),
+                   min(firstDoubling(of: 80, reaching: length), firstDoubling(of: 240, reaching: length)))
     }
 
-    /// The largest fast length at or below `length`, or `nil` below 16. Usable on any thread; it
-    /// may allocate (the list of factors it tries), so it is a design-time call, not one for the
-    /// analysis thread.
+    /// The largest fast length at or below `length`, or `nil` below 2. Usable on any thread, the
+    /// analysis thread included; it does not allocate.
     public static func previousFastLength(_ length: Int) -> Int? {
-        guard length >= 16 else { return nil }
-        var best = 16
-        for factor in [1, 3, 5, 15] {
-            var candidate = factor * 16
-            guard candidate <= length else { continue }
-            while candidate <= length / 2 { candidate *= 2 }
-            best = max(best, candidate)
+        guard length >= 2 else { return nil }
+        return max(max(lastDoubling(of: 2, notAbove: length), lastDoubling(of: 48, notAbove: length)),
+                   max(lastDoubling(of: 80, notAbove: length), lastDoubling(of: 240, notAbove: length)))
+    }
+
+    /// The first of `start`, `2 · start`, `4 · start`, … at or above `length`, or `Int.max` when
+    /// the next doubling would not fit in an `Int`.
+    private static func firstDoubling(of start: Int, reaching length: Int) -> Int {
+        var candidate = start
+        while candidate < length {
+            let (doubled, overflow) = candidate.multipliedReportingOverflow(by: 2)
+            if overflow { return .max }
+            candidate = doubled
         }
-        return best
+        return candidate
+    }
+
+    /// The last of `start`, `2 · start`, `4 · start`, … at or below `length`, or 0 when `start`
+    /// is above it.
+    private static func lastDoubling(of start: Int, notAbove length: Int) -> Int {
+        guard start <= length else { return 0 }
+        var candidate = start
+        while candidate <= length / 2 { candidate &*= 2 }
+        return candidate
     }
 }
 

@@ -149,9 +149,12 @@ def transform(x, rate, freqs, atom_lengths, hop, frames):
 
 
 def next_fast_length(length):
+    """The smallest fast length at or above `length`: a power of two from 2 on, or f·2^n with f
+    in 3, 5, 15 and n >= 4, the transform lengths of the package (§6.4.1), as
+    DSP.nextFastLength computes them."""
     best = None
-    for factor in (1, 3, 5, 15):
-        candidate = factor * 16
+    for start in (2, 48, 80, 240):
+        candidate = start
         while candidate < length:
             candidate *= 2
         best = candidate if best is None else min(best, candidate)

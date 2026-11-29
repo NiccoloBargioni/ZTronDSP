@@ -259,7 +259,7 @@
     }
    ],
    "source": "Tests/Golden/generators/constant_q.py",
-   "sourceSha256": "9da22fc5e7b93b2bdf643abbe723d8c945a584875c9f03c31b0a4ffefc2a904e"
+   "sourceSha256": "5019cff3950817e1f3dc497f368d4c000466ab27c7501f4c776653225f09756c"
   },
   {
    "generator": "convolution",
@@ -683,11 +683,11 @@
    "outputs": [
     {
      "path": "Tests/ZTronDSPCoreTests/Golden/script_writer.m",
-     "sha256": "0bf0acd1b70425f55c662ca66116d391b2ff711461fcf41666cdf59f8907343b"
+     "sha256": "43d2351682d1261c3097d5c20484e8c0f64fa56d3aadeef5b11909f5a29a5e17"
     }
    ],
    "source": "Tests/Golden/generators/matlab_writer.py",
-   "sourceSha256": "976f3b50f98f73059ef812138119479e2215fe8b89804da0f3e11d27037c0b90"
+   "sourceSha256": "534cb272fc513f11fc4ee84bb1fff91be2fe325870aa5c5741b1ccde9bf65932"
   },
   {
    "generator": "mel",

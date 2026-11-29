@@ -20,7 +20,7 @@ struct FrequencyTests {
                 #expect(abs(try Frequency.fractionOfNyquist(fraction).hertz(sampleRate: rate) - hertz) <= ulp(hertz))
 
                 let radians = try Frequency.hertz(hertz).radiansPerSample(sampleRate: rate)
-                #expect(abs(try Frequency.radiansPerSample(radians).hertz(sampleRate: rate) - hertz) <= 2 * ulp(hertz))
+                #expect(abs(try Frequency.radiansPerSample(radians).hertz(sampleRate: rate) - hertz) <= ulp(hertz))
             }
         }
     }
@@ -44,7 +44,7 @@ struct FrequencyTests {
         expectClose(try Frequency.midiNote(24).hertz(sampleRate: 48_000), 32.70319566257483, .relative(1e-14))
         #expect(try Frequency.normalized(0.5).hertz(sampleRate: 48_000) == 24_000)
         #expect(try Frequency.fractionOfNyquist(1).hertz(sampleRate: 44_100) == 22_050)
-        expectClose(try Frequency.radiansPerSample(.pi).hertz(sampleRate: 48_000), 24_000, .relative(1e-15))
+        #expect(try Frequency.radiansPerSample(.pi).hertz(sampleRate: 48_000) == 24_000)
         #expect(try Frequency.mel(15).hertz(sampleRate: 48_000) == 1_000, "1 000 Hz is 15 mel (Slaney)")
         #expect(try Frequency.hertz(1_000).mel(sampleRate: 48_000) == 15)
         expectClose(try Frequency.hertz(1_000).mel(sampleRate: 48_000, formula: .htk), 999.9855, .absolute(1e-3))
@@ -132,6 +132,103 @@ struct FrequencyTests {
         #expect(Frequency.mel(10, formula: .htk).replacing(animatableValue: 12) == .mel(12, formula: .htk))
         let odd = Frequency.fractionOfNyquist(0.3)
         #expect(odd.replacing(animatableValue: odd.animatableValue) == odd)
+    }
+
+    /// Hertz → radians per sample → hertz, and the reverse, within 1 ulp over 100 000 pairs (A-1;
+    /// audit B §3).
+    @Test func radiansRoundTripWithinOneUlpOverManyPairs() throws {
+        let rates: [Double] = [8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        var generator = SeededGenerator(seed: 1_011)
+        var hertzBeyond = 0, anglesBeyond = 0
+        for index in 0 ..< 100_000 {
+            let rate = rates[index % rates.count]
+            let hertz = generator.nextUnit() * rate / 2
+            let radians = try Frequency.hertz(hertz).radiansPerSample(sampleRate: rate)
+            let back = try Frequency.radiansPerSample(radians).hertz(sampleRate: rate)
+            if abs(back - hertz) > ulp(hertz) { hertzBeyond += 1 }
+            let angle = generator.nextUnit() * .pi
+            let hertzOfAngle = try Frequency.radiansPerSample(angle).hertz(sampleRate: rate)
+            let angleBack = try Frequency.hertz(hertzOfAngle).radiansPerSample(sampleRate: rate)
+            if abs(angleBack - angle) > ulp(angle) { anglesBeyond += 1 }
+        }
+        #expect(hertzBeyond == 0, "hertz → radians per sample → hertz beyond 1 ulp")
+        #expect(anglesBeyond == 0, "radians per sample → hertz → radians per sample beyond 1 ulp")
+        #expect(try Frequency.hertz(24_000).radiansPerSample(sampleRate: 48_000) == .pi)
+        #expect(try Frequency.normalized(0.5).radiansPerSample(sampleRate: 48_000) == .pi)
+        #expect(try Frequency.fractionOfNyquist(1).radiansPerSample(sampleRate: 44_100) == .pi)
+        // Where radians · rate passes the largest Double, the plain division stands, as before.
+        #expect(try Frequency.radiansPerSample(1e304).hertz(sampleRate: 48_000) == 1e304 / (2 * .pi) * 48_000)
+        #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "frequency", reason: "10000000000.0 Hz has no finite value in radians per sample at 1e-300 Hz")) {
+            try Frequency.hertz(1e10).radiansPerSample(sampleRate: 1e-300)
+        }
+    }
+
+    /// HTK mel, Slaney mel and the MIDI note round-trip within 10⁻¹⁴ in every decade from 1 mHz to
+    /// 100 kHz (A-2).
+    @Test func logarithmicUnitsRoundTripInEveryDecadeFromOneMillihertz() throws {
+        var generator = SeededGenerator(seed: 1_012)
+        var worstHTK = 0.0, worstSlaney = 0.0, worstMIDI = 0.0
+        for decade in -3 ..< 5 {
+            for _ in 0 ..< 2_000 {
+                let hertz = pow(10, Double(decade) + generator.nextUnit())
+                let htk = try Frequency.hertz(hertz).mel(sampleRate: 192_000, formula: .htk)
+                let htkBack = try Frequency.mel(htk, formula: .htk).hertz(sampleRate: 192_000)
+                worstHTK = max(worstHTK, abs(htkBack - hertz) / hertz)
+                let slaney = try Frequency.hertz(hertz).mel(sampleRate: 192_000, formula: .slaney)
+                let slaneyBack = try Frequency.mel(slaney, formula: .slaney).hertz(sampleRate: 192_000)
+                worstSlaney = max(worstSlaney, abs(slaneyBack - hertz) / hertz)
+                let note = try Frequency.hertz(hertz).midiNote(sampleRate: 192_000)
+                let noteBack = try Frequency.midiNote(note).hertz(sampleRate: 192_000)
+                worstMIDI = max(worstMIDI, abs(noteBack - hertz) / hertz)
+            }
+        }
+        #expect(worstHTK <= 1e-14, "HTK mel: the worst relative error is \(worstHTK)")
+        #expect(worstSlaney <= 1e-14, "Slaney mel: the worst relative error is \(worstSlaney)")
+        #expect(worstMIDI <= 1e-14, "MIDI note: the worst relative error is \(worstMIDI)")
+    }
+
+    /// A value resolved in its own unit is checked as every other path checks it: the sample rate,
+    /// and a finite frequency in hertz (A-3).
+    @Test func theIdentityPathsValidateTheSampleRate() {
+        for rate in [0.0, -48_000, .nan, .infinity] {
+            #expect(throws: DSPError.self, "\(rate)") { try Frequency.midiNote(60).midiNote(sampleRate: rate) }
+            #expect(throws: DSPError.self, "\(rate)") { try Frequency.mel(10).mel(sampleRate: rate) }
+            #expect(throws: DSPError.self, "\(rate)") { try Frequency.mel(1_200, formula: .htk).mel(sampleRate: rate, formula: .htk) }
+        }
+        #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "sampleRate", reason: "a sample rate must be positive and finite, not 0.0")) {
+            try Frequency.midiNote(60).midiNote(sampleRate: 0)
+        }
+        #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "frequency", reason: "MIDI note 1000000.0 is negative or not finite")) {
+            try Frequency.midiNote(1e6).midiNote(sampleRate: 48_000)
+        }
+    }
+
+    /// A mel formula of the app's own that gives a value that is not finite is a typed error (B-16).
+    @Test func aMelValueThatIsNotFiniteIsATypedError() {
+        struct NaNMel: MelFormula {
+            func mel(fromHertz hertz: Double) -> Double { .nan }
+            func hertz(fromMel mel: Double) -> Double { mel }
+        }
+        struct Octaves: MelFormula {
+            func mel(fromHertz hertz: Double) -> Double { log2(hertz / 55) }
+            func hertz(fromMel mel: Double) -> Double { 55 * pow(2, mel) }
+        }
+        #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "frequency", reason: "100.0 Hz has no finite mel value: the formula gives nan")) {
+            try Frequency.hertz(100).mel(sampleRate: 48_000, formula: NaNMel())
+        }
+        #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "frequency", reason: "0.0 Hz has no finite mel value: the formula gives -inf")) {
+            try Frequency.hertz(0).mel(sampleRate: 48_000, formula: Octaves())
+        }
+    }
+
+    /// The documented animatable values of a value that is not finite: NaN stays NaN (B-16).
+    @Test func theAnimatableValueOfAValueThatIsNotFinite() {
+        #expect(Frequency.hertz(.nan).animatableValue.isNaN)
+        #expect(Frequency.hertz(.infinity).animatableValue == .infinity)
+        #expect(Frequency.hertz(-.infinity).animatableValue == log2(1e-9))
+        #expect(Frequency.hertz(-5).animatableValue == log2(1e-9))
+        #expect(Frequency.midiNote(.nan).animatableValue.isNaN)
+        #expect(Frequency.mel(.infinity).animatableValue == .infinity)
     }
 }
 
@@ -298,6 +395,49 @@ struct AmplificationTests {
         #expect(Amplification.linear(-0.5).replacing(animatableValue: 0).linear == -1, "the sign of a linear factor is kept")
         #expect(Amplification.decibels(-12).replacing(animatableValue: -6) == .decibels(-6))
     }
+
+    /// Two finite arguments give a finite level: where their ratio is not a normal number, the
+    /// level comes from the two logarithms (A-4).
+    @Test func aRatioBeyondDoubleIsComputedFromTheLogarithms() {
+        expectClose(DSP.decibels(fromAmplitude: 1e200, reference: 1e-200), 8_000, .relative(1e-15))
+        expectClose(DSP.decibels(fromPower: 1e200, reference: 1e-200), 4_000, .relative(1e-15))
+        expectClose(DSP.decibels(fromAmplitude: 1, reference: .leastNonzeroMagnitude), 6_466.124_306_862_316, .relative(1e-12))
+        expectClose(DSP.decibels(fromAmplitude: .greatestFiniteMagnitude, reference: 0.5), 6_171.114_911_111_615, .relative(1e-12))
+        expectClose(DSP.decibels(fromAmplitude: 1e-200, reference: 1e200, floor: -10_000), -8_000, .relative(1e-15))
+        #expect(DSP.decibels(fromAmplitude: 0.5) == 20 * log10(0.5), "a normal ratio keeps the one logarithm")
+    }
+
+    /// A floor that is not finite counts as the default floor in every form, and a stated value that
+    /// is not finite gives the floor or the largest Double (A-5, B-17).
+    @Test func aFloorThatIsNotFiniteIsTheDefaultFloor() {
+        for floor in [Double.nan, .infinity, -.infinity] {
+            #expect(DSP.decibels(fromAmplitude: 0, floor: floor) == -160, "\(floor)")
+            #expect(DSP.decibels(fromPower: 0, floor: floor) == -160, "\(floor)")
+            #expect(DSP.decibels(fromAmplitude: 0.5, floor: floor) == DSP.decibels(fromAmplitude: 0.5), "\(floor)")
+            #expect(Amplification.linear(0).decibels(floor: floor) == -160, "\(floor)")
+            #expect(Amplification.decibels(-200).decibels(floor: floor) == -160, "\(floor)")
+        }
+        #expect(Amplification.decibels(.nan).decibels == -160)
+        #expect(Amplification.decibels(.infinity).decibels == .greatestFiniteMagnitude)
+        #expect(Amplification.decibels(-.infinity).decibels == -160)
+
+        let amplitudes = DSP.decibels(fromAmplitude: [0, 1, .nan, .infinity, -2] as [Float], floor: .nan)
+        #expect(amplitudes.allSatisfy { $0.isFinite }, "\(amplitudes)")
+        expectClose(amplitudes[0], -160, .absolute(1e-3))
+        expectClose(amplitudes[2], -160, .absolute(1e-3))
+        expectClose(amplitudes[1], 0, .absolute(1e-6))
+        #expect(amplitudes[3] > 770 && amplitudes[3] < 771, "\(amplitudes[3])")
+        expectClose(amplitudes[4], 6.0206, .absolute(1e-4))
+
+        var powers: [Float] = [0, 1, .infinity]
+        powers.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            DSP.decibels(fromPower: base, into: base, count: buffer.count, floor: .infinity)
+        }
+        expectClose(powers[0], -160, .absolute(1e-3))
+        expectClose(powers[1], 0, .absolute(1e-6))
+        #expect(powers[2] > 385 && powers[2] < 386, "\(powers[2])")
+    }
 }
 
 @Suite("Roll-off (WP-103)")
@@ -362,5 +502,33 @@ struct RollOffTests {
         #expect(RollOffRounding.exact() == .exact(relativeTolerance: 0.02))
         #expect(RollOffRounding.exact() != .nearest)
         #expect(Set([RollOff.order(4).description, RollOff.decibelsPerOctave(24).description, RollOff.decibelsPerDecade(80).description]).count == 3)
+    }
+
+    /// An order whose `Double` is 2⁶³ describes itself, and `order()` throws for it (A-6, B-1).
+    @Test func aHugeOrderIsATypedErrorWithoutATrap() {
+        #expect(RollOff.order(.max).description == "order 9223372036854775808")
+        #expect(RollOff.order(.min).description == "order -9223372036854775808")
+        #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "rollOff", reason: "order 9223372036854775808 asks for an order above 4 096")) {
+            try RollOff.order(.max).order()
+        }
+        #expect(RollOff.order(Int(Double(Int.max).nextDown)).description == "order 9223372036854774784")
+    }
+
+    /// `.up` takes a slope within 10⁻⁶ relative of a whole order as that order, and rounds any
+    /// other slope up (§6.3.4 as CR-029 item 1 words it; A-7).
+    @Test func upAllowsOnePartInAMillionAndNoMore() throws {
+        func slope(_ order: Int, _ x: Double) -> RollOff {
+            RollOff.decibelsPerOctave(Double(order) * RollOff.decibelsPerOctavePerOrder * (1 + x))
+        }
+        for k in Array(1 ... 16) + [4_095] {
+            for x in [5e-7, 9e-7, -5e-7, -2e-6] {
+                #expect(try slope(k, x).order(rounding: .up) == k, "order \(k), relative \(x)")
+            }
+            for x in [1.1e-6, 2e-6] {
+                #expect(try slope(k, x).order(rounding: .up) == k + 1, "order \(k), relative \(x)")
+            }
+        }
+        #expect(try RollOff.decibelsPerOctave(6.0206).order(rounding: .up) == 1)
+        #expect(try RollOff.decibelsPerOctave(1e-7 * RollOff.decibelsPerOctavePerOrder).order(rounding: .up) == 1, "a slope far below one order is at least order 1")
     }
 }

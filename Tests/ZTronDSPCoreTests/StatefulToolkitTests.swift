@@ -66,6 +66,21 @@ struct HistoryBufferTests {
         #expect(throws: DSPError.self) { try HistoryBuffer(count: 0) }
         #expect(throws: DSPError.self) { try HistoryBuffer(count: -3) }
     }
+
+    /// A count whose doubled storage passes `Int.max` is refused as memory that cannot be had,
+    /// not trapped (A-41, B-11).
+    @Test func aHistoryTooLargeToExistIsATypedError() {
+        #expect(throws: DSPError.resourceAllocationFailed(what: "a history of 9223372036854775807 samples")) {
+            try HistoryBuffer(count: .max)
+        }
+        #expect(throws: DSPError.resourceAllocationFailed(what: "a history of 4611686018427387904 samples")) {
+            try HistoryBuffer(count: Int.max / 2 + 1)
+        }
+        // The largest count whose double is an Int: the storage refuses its byte count.
+        #expect(throws: DSPError.resourceAllocationFailed(what: "a buffer of 9223372036854775806 elements")) {
+            try HistoryBuffer(count: Int.max / 2)
+        }
+    }
 }
 
 @Suite("OverlapAdder (WP-118)")
@@ -143,6 +158,18 @@ struct OverlapAdderTests {
         #expect(throws: DSPError.self) { try OverlapAdder(frameSize: 8, hopSize: 9, window: window) }
         #expect(throws: DSPError.self) { try OverlapAdder(frameSize: 0, hopSize: 1, window: []) }
         #expect(throws: DSPError.self) { try OverlapAdder(frameSize: 8, hopSize: 4, window: [1, 2, 3]) }
+    }
+
+    /// A floor that is negative or not finite has no meaning: it is refused, as sizes that do not
+    /// fit are (A-42).
+    @Test func aFloorThatIsNegativeOrNotFiniteIsATypedError() throws {
+        for floor in [-1e-10, -.leastNonzeroMagnitude, .nan, .infinity, -.infinity] as [Float] {
+            #expect(throws: DSPError.invalidParameter(stage: .none, parameter: "floor", reason: "the floor of the window sum must be finite and not negative, not \(floor)"), "floor \(floor)") {
+                try OverlapAdder(frameSize: 4, hopSize: 2, window: [1, 1, 1, 1], floor: floor)
+            }
+        }
+        #expect(try OverlapAdder(frameSize: 4, hopSize: 2, window: [1, 1, 1, 1], floor: 0).floor == 0)
+        #expect(try OverlapAdder(frameSize: 4, hopSize: 2, window: [1, 1, 1, 1], floor: -0.0).floor == 0)
     }
 
     @Test func addingIsAllocationFree() throws {
@@ -298,6 +325,57 @@ struct RampTests {
             }
         }
     }
+
+    @Test func aRampAcrossTheWholeFloatRangeStaysFinite() {
+        let m = Float.greatestFiniteMagnitude
+        var ramp = Ramp(value: -m, duration: 4)
+        ramp.setTarget(m)
+        var frames: [Float] = []
+        var frame = 0
+        while frame < 4 {
+            frames.append(ramp.next())
+            frame += 1
+        }
+        #expect(frames == [-m / 2, 0, m / 2, m], "−m to +m over 4 frames")
+        var block = Ramp(value: -m, duration: 4)
+        block.setTarget(m)
+        let moving = block.advance(by: 4)
+        #expect(moving.start == -m / 2 && moving.increment == m / 2 && moving.movingFrames == 4)
+        for duration in [1, 2, 3, 4, 7, 1_000, 1 << 20] {
+            var long = Ramp(value: -m, duration: duration)
+            long.setTarget(m)
+            var previous = -m
+            var everyFrameIsFinite = true, noFrameStepsBack = true
+            var index = 0
+            while index < duration {
+                let value = long.next()
+                if !value.isFinite { everyFrameIsFinite = false }
+                if value < previous { noFrameStepsBack = false }
+                previous = value
+                index += 1
+            }
+            let theLastIsTheTarget = previous == m
+            #expect(everyFrameIsFinite, "over \(duration) frames, every frame is finite")
+            #expect(noFrameStepsBack, "over \(duration) frames, no frame lies below the one before")
+            #expect(theLastIsTheTarget, "over \(duration) frames, the last frame is the target")
+        }
+    }
+
+    @Test func aTargetThatIsNotFiniteIsTakenAtOnce() {
+        var ramp = Ramp(value: 0, duration: 4)
+        ramp.setTarget(.infinity)
+        #expect(ramp.value == .infinity && !ramp.isMoving)
+        #expect(ramp.next() == .infinity)
+        ramp.setTarget(-.infinity)
+        #expect(ramp.value == -.infinity && !ramp.isMoving)
+        ramp.setTarget(.nan)
+        #expect(ramp.value.isNaN && !ramp.isMoving)
+        ramp.setTarget(1)
+        #expect(ramp.value == 1 && !ramp.isMoving)
+        var fromInfinity = Ramp(value: .infinity, duration: 4)
+        fromInfinity.setTarget(0)
+        #expect(fromInfinity.value == 0 && !fromInfinity.isMoving)
+    }
 }
 
 @Suite("ParameterVector (WP-121)")
@@ -344,5 +422,32 @@ struct ParameterVectorTests {
         #expect(ParameterVector.zero + a == a && a - ParameterVector.zero == ParameterVector(replacement: [1, 2, 3]))
         #expect(ParameterVector([7, 8]) != ParameterVector(replacement: [7, 8]))
         #expect(!a.isReplacement)
+    }
+
+    /// `zero` is the identity of the vectors of length 0 only: a sum of unequal lengths is its
+    /// right-hand side, and a difference of unequal lengths is a replacement that stands for its
+    /// left operand (A-48, ANI-4).
+    @Test func theZeroIsTheVectorOfLengthZero() {
+        #expect(ParameterVector.zero.count == 0)
+        #expect(ParameterVector.zero + ParameterVector.zero == .zero)
+        #expect(a + ParameterVector.zero == .zero, "a sum of unequal lengths is its right-hand side")
+        #expect(ParameterVector.zero + a == a)
+        #expect(a - ParameterVector.zero == ParameterVector(replacement: [1, 2, 3]))
+        #expect(ParameterVector.zero - a == ParameterVector(replacement: []))
+    }
+
+    /// The arithmetic is `Double`'s, value by value, and refuses nothing (WP-121). A pin of the
+    /// documented behaviour: no production line's removal makes it fail.
+    @Test func valuesThatAreNotFinitePropagateAsInDouble() {
+        let sum = ParameterVector([.infinity, 1]) + ParameterVector([-.infinity, 1])
+        #expect(sum.count == 2)
+        #expect(sum.values[0].isNaN && sum.values[1] == 2, "∞ − ∞ is NaN; the finite values add as in Double")
+        #expect(ParameterVector([.infinity]).scaled(by: 0).values[0].isNaN)
+        #expect(ParameterVector([.nan]).magnitudeSquared.isNaN)
+        #expect(ParameterVector([.infinity, 1]).magnitudeSquared == .infinity)
+        let from = ParameterVector([0]), to = ParameterVector([.infinity])
+        let start = from + (to - from).scaled(by: 0)
+        #expect(start.count == 1)
+        #expect(start.values[0].isNaN, "0 · ∞ is NaN, so the interpolation at t = 0 is not `from`")
     }
 }

@@ -248,10 +248,11 @@ struct PlanCompiler: Sendable {
     }
 
     /// What every count of frames behind a stage is made from (§9.3): the rate there is a
-    /// positive, finite number, and the delay so far a finite time. A stage written outside
-    /// the package states both freely (a feature sequence at any rate, a node with any
-    /// latency); one that leaves anything else has stated a value no plan can count in, and
-    /// is refused here, by name, before a plan is made from it.
+    /// positive, finite number, the delay so far a finite time, and, inside a spectral scope, a
+    /// frame and a hop of at least one sample. A stage written outside the package states them
+    /// freely (a feature sequence at any rate, a node with any latency, a framing step with any
+    /// frame and hop); one that leaves anything else has stated a value no plan can count in,
+    /// and is refused here, by name, before a plan is made from it.
     private static func checkCountable(_ environment: DSPEnvironment, behind path: StagePath) throws(DSPError) {
         guard environment.sampleRate.isFinite, environment.sampleRate > 0 else {
             throw .invalidParameter(
@@ -261,6 +262,12 @@ struct PlanCompiler: Sendable {
         guard environment.latency.isFinite else {
             throw .invalidParameter(
                 stage: path, parameter: "latency", reason: "the stage leaves a delay of \(environment.latency) s, which is not a finite time")
+        }
+        if let frameSize = environment.frameSize, frameSize < 1 {
+            throw .invalidParameter(stage: path, parameter: "frameSize", reason: "the stage leaves frames of \(frameSize) samples, which is not a positive count")
+        }
+        if let hopSize = environment.hopSize, hopSize < 1 {
+            throw .invalidParameter(stage: path, parameter: "hopSize", reason: "the stage leaves a hop of \(hopSize) samples, which is not a positive count")
         }
     }
 

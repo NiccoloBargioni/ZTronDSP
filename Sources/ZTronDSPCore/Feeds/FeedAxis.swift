@@ -3,6 +3,13 @@ import Foundation
 /// What the rows of a feed are (VC-5). A feed carries its axis, and the environment carries
 /// it inside a spectral scope, so a view labels rows without knowing how they were produced.
 ///
+/// The figures are taken as given. A negative count counts as no rows, and fewer than one bin
+/// per octave as one. A figure that is not finite, or a row beyond the range of `Double`, gives
+/// values that are not finite: row 0 of a linear axis with an infinite Nyquist frequency is NaN
+/// (0 · ∞). Two axes made from the same figures, one of them NaN, are not equal, and neither are
+/// two environments that carry them. The package's stages make their axes only from validated
+/// figures.
+///
 /// An immutable value, usable on any thread; reading it does not allocate.
 public enum FeedAxis: Hashable, Sendable {
     /// Bins evenly spaced in hertz: row `k` is `k · nyquist / (binCount − 1)`.
@@ -50,14 +57,12 @@ public enum FeedAxis: Hashable, Sendable {
         }
     }
 
-    /// The number of rows.
+    /// The number of rows; a negative count is none.
     public var rowCount: Int {
         switch self {
-        case .linearFrequency(let count, _): count
+        case .linearFrequency(let count, _), .constantQ(_, _, let count), .lags(let count, _), .quefrency(let count, _), .indices(let count): max(count, 0)
         case .mel(let centers): centers.count
-        case .constantQ(_, _, let count): count
         case .pitchClasses: 12
-        case .lags(let count, _), .quefrency(let count, _), .indices(let count): count
         case .tempo(let values): values.count
         }
     }

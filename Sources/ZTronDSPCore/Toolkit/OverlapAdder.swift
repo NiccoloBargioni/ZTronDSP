@@ -7,8 +7,8 @@ import Darwin
 /// Each frame handed to `add` is multiplied by the synthesis window and summed into the
 /// output at the next hop. The squares of the window are summed alongside, and each finished
 /// sample is divided by that sum, so the result is exact wherever the sum is not zero, at the
-/// start of the stream as in its steady state. Where the sum is below the floor the output is
-/// zero (NUM-1).
+/// start of the stream as in its steady state. Where the sum is at or below the floor the output
+/// is zero (NUM-1).
 ///
 /// Threading: create and release on the control context; creating one allocates its buffers.
 /// `add` and `reset` do not allocate and belong to one thread at a time (the analysis thread).
@@ -17,7 +17,7 @@ public final class OverlapAdder {
     public let frameSize: Int
     /// The samples between the starts of consecutive frames.
     public let hopSize: Int
-    /// Window sums below this give a zero output sample.
+    /// Window sums at or below this give a zero output sample.
     public let floor: Float
     @usableFromInline let window: AlignedBuffer<Float>
     @usableFromInline let windowSquared: AlignedBuffer<Float>
@@ -28,9 +28,13 @@ public final class OverlapAdder {
     ///   - frameSize: the length of each frame.
     ///   - hopSize: the samples between frame starts; `1 … frameSize`.
     ///   - window: the synthesis window, `frameSize` values.
-    ///   - floor: the smallest window sum that is still divided by.
-    /// - Throws: `DSPError.invalidParameter` for sizes that do not fit together.
+    ///   - floor: window sums at or below it give a zero output sample; finite and not negative.
+    /// - Throws: `DSPError.invalidParameter` for sizes that do not fit together, and for a floor that
+    ///   is negative or not finite.
     public init(frameSize: Int, hopSize: Int, window: [Float], floor: Float = 1e-10) throws(DSPError) {
+        guard floor.isFinite, floor >= 0 else {
+            throw .invalidParameter(stage: .none, parameter: "floor", reason: "the floor of the window sum must be finite and not negative, not \(floor)")
+        }
         guard frameSize >= 1, hopSize >= 1, hopSize <= frameSize else {
             throw .invalidParameter(stage: .none, parameter: "hopSize", reason: "a hop of \(hopSize) does not fit a frame of \(frameSize)")
         }

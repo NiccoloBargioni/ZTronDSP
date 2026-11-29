@@ -34,7 +34,7 @@ struct CepstralCoefficientTests {
 
     // MARK: The two implementations of the DCT (§6.6, E-09)
 
-    @Test(arguments: [16, 18, 20, 24, 26, 30, 40, 48, 64, 80])
+    @Test(arguments: [4, 8, 16, 18, 20, 24, 26, 30, 40, 48, 64, 80])
     func theTransformIsTheOrthonormalDCTWhateverTheBandCount(bands: Int) throws {
         let observed = Observed()
         let decibels: [[Float]] = try melDecibels(bands: bands).process(noise, format: mono48)
@@ -43,7 +43,7 @@ struct CepstralCoefficientTests {
         }
         // The vDSP DCT where the length is one it documents, a basis otherwise; creating a setup
         // for 18, 26 or 30 points crashes, so that this test finishes is part of what it shows.
-        #expect(observed.lengths == (DSP.isFastLength(bands) ? [bands] : []), "\(bands) bands: DCT setups for \(observed.lengths)")
+        #expect(observed.lengths == (bands >= 16 && DSP.isFastLength(bands) ? [bands] : []), "\(bands) bands: DCT setups for \(observed.lengths)")
         let basis = CosineBasis.orthonormal(bands: bands, count: bands)
         for (index, values) in coefficients.enumerated() {
             let expected = (0 ..< bands).map { row in (0 ..< bands).reduce(0.0) { $0 + Double(basis[row * bands + $1]) * Double(decibels[index][$1]) } }

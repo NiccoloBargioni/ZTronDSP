@@ -55,8 +55,8 @@ extension FFTPlan {
     public var binCount: Int { length / 2 + 1 }
 }
 
-/// The vDSP discrete Fourier transform (§6.4.1, §7.2 row 1). The length is a power of two, or
-/// `f·2ⁿ` with `f` of 3, 5 or 15, and `n ≥ 4` in every case; the rule is applied by arithmetic.
+/// The vDSP discrete Fourier transform (§6.4.1, §7.2 row 1). The length is a power of two from 2
+/// on, or `f·2ⁿ` with `f` of 3, 5 or 15 and `n ≥ 4`; the rule is applied by arithmetic.
 ///
 /// An immutable value, usable on any thread; it does not allocate. `makePlan` runs on the
 /// control context and allocates.
@@ -64,7 +64,7 @@ public struct VDSPFFTBackend: FFTBackend {
     /// The vDSP transform; there is nothing to set.
     public init() {}
 
-    /// True for a power of two, or `f·2ⁿ` with `f` of 3, 5 or 15, `n ≥ 4` in every case: by
+    /// True for a power of two from 2 on, or `f·2ⁿ` with `f` of 3, 5 or 15 and `n ≥ 4`: by
     /// arithmetic (E-09).
     public func supports(length: Int) -> Bool {
         DSP.isFastLength(length)
@@ -92,7 +92,7 @@ enum TransformLength {
             let nearest = [DSP.previousFastLength(length), DSP.nextFastLength(length)].compactMap { $0 }.map(String.init)
             throw .invalidParameter(
                 stage: .none, parameter: parameter,
-                reason: "\(length) is not a transform length (f·2ⁿ with f of 1, 3, 5 or 15 and n ≥ 4); the nearest are \(nearest.joined(separator: " and "))")
+                reason: "\(length) is not a transform length (a power of two from 2 on, or f·2ⁿ with f of 3, 5 or 15 and n ≥ 4); the nearest are \(nearest.joined(separator: " and "))")
         }
     }
 }

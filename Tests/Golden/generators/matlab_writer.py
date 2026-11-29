@@ -1,9 +1,10 @@
 """The golden script of the MATLAB writer itself (WP-120, §6.14, STG-2; under GNU Octave, WP-910).
 
 MATLABScriptTests builds a script with every kind of variable (a scalar, vectors of doubles and
-of singles, a complex vector, matrices of doubles and of singles, a vector with an undefined
-value) and every command of MAT-2, and compares its text with this file, character for
-character. The script is written here a second time by _matlab.Script, which follows the rules
+of singles, a complex vector of literals and one written with complex(), matrices of doubles and
+of singles, empty ones written with zeros(), a vector with an undefined value), a comment whose
+line breaks are folded, and every command of MAT-2, and compares its text with this file,
+character for character. The script is written here a second time by _matlab.Script, which follows the rules
 of §6.14 on its own: 17 significant digits from a double and 9 from a single, `'` doubled inside
 a string, one statement per line.
 
@@ -32,6 +33,7 @@ OUTPUTS = ["Tests/ZTronDSPCoreTests/Golden/script_writer.m"]
 # axes has a panel of its own, every panel that shows data has its labels, and w is positive.
 script = (_matlab.Script()
           .comment("Pole-zero map of a second-order section")
+          .comment("Written\r\nby\rthe writer")
           .scalar("fs", 48000)
           .vector("w", [0.125, 0.25, 0.5, 1])
           .singles(numpy, "g", [1, 0.5, 0.25])
@@ -39,6 +41,9 @@ script = (_matlab.Script()
           .rows("H", [[1, 2, 3, 4], [5, 6, 7, 8]])
           .matrix(numpy, "S", [0, 0.5, 1, 1.5, 2, 2.5], 3, 2)
           .optional("d", [1, None, 3])
+          .complex_vector("q", [1, 1, -0.0, 1, float("nan")], [float("nan"), float("-inf"), 1, -0.0, 1])
+          .matrix(numpy, "E", [], 0, 3)
+          .rows("F", [[], []])
           .subplot(2, 2, 1)
           .plot("w", "20*log10(abs(H(1,:)))", "r--")
           .hold()

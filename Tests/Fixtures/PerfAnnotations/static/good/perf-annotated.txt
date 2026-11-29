@@ -1,0 +1,3 @@
+# The fixture's annotated functions: both are listed.
+Sources/Leaf.swift | doubled
+Sources/Leaf.swift | halved

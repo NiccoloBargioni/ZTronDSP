@@ -10,6 +10,9 @@
 #   AllocatingLeaf.swift  must fail to build with the setting on, and build with it off
 #   CleanLeaf.swift       must build either way
 #
+# Scripts/ci/perf-annotated.txt lists every annotated function; Scripts/lib/perf_annotations.py
+# fails when the sources and the list differ.
+#
 # The package build uses its own derived-data folder, so it does not disturb the usual one.
 
 set -u -o pipefail
@@ -38,6 +41,14 @@ expect() { # description, expected (pass|fail), file, flags…
         failures=$((failures + 1))
     fi
 }
+
+if list="$(python3 -I "$ROOT/Scripts/lib/perf_annotations.py" 2>&1)"; then
+    echo "ok    every listed leaf loop carries the annotations, and no other function does"
+else
+    echo "FAIL  the annotated functions differ from Scripts/ci/perf-annotated.txt:"
+    printf '%s\n' "$list" | sed 's/^/        /'
+    failures=$((failures + 1))
+fi
 
 expect "an annotated leaf that allocates does not build with the setting on" fail "$FIXTURES/AllocatingLeaf.swift" -D ZTRONDSP_PERF_ANNOTATIONS
 if ! grep -q -E "memory allocation|allocat" "$WORK/log"; then

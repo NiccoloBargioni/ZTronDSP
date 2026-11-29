@@ -112,6 +112,7 @@ conformance            DSPEnvironment : Swift.Sendable
 conformance            DSPEnvironment : Swift.SendableMetatype
 conformance            DSPEnvironment.SettableKeys : Swift.Sendable
 conformance            DSPEnvironment.SettableKeys : Swift.SendableMetatype
+conformance            DSPError : Foundation.LocalizedError
 conformance            DSPError : Swift.CustomStringConvertible
 conformance            DSPError : Swift.Equatable
 conformance            DSPError : Swift.Error
@@ -671,7 +672,7 @@ swift.enum.case        DomainTag.Values.decibel : case decibel
 swift.enum.case        DomainTag.Values.magnitude : case magnitude
 swift.enum.case        DomainTag.Values.power : case power
 swift.enum.case        DomainTag.chroma : case chroma
-swift.enum.case        DomainTag.custom(_:) : case custom(String)
+swift.enum.case        DomainTag.custom(_:sampledSequence:realVector:scalarValued:) : case custom(String, sampledSequence: Bool = false, realVector: Bool = false, scalarValued: Bool = false)
 swift.enum.case        DomainTag.envelope : case envelope
 swift.enum.case        DomainTag.lags : case lags
 swift.enum.case        DomainTag.melCepstrum : case melCepstrum
@@ -994,7 +995,7 @@ swift.method           LoweringContext.invalid(_:_:) : func invalid(_ parameter:
 swift.method           LoweringContext.structuralStage() : func structuralStage() -> DSPError
 swift.method           MATLABExportable.matlabScript() : func matlabScript() async throws(DSPError) -> String
 swift.method           MATLABScript.appending(_:) : func appending(_ other: MATLABScript) -> MATLABScript
-swift.method           MATLABScript.axis(_:) : func axis(_ keyword: String) -> MATLABScript
+swift.method           MATLABScript.axis(_:) : func axis(_ keyword: String) throws(DSPError) -> MATLABScript
 swift.method           MATLABScript.axis(x:y:) : func axis(x: ClosedRange<Double>, y: ClosedRange<Double>) -> MATLABScript
 swift.method           MATLABScript.colorbar() : func colorbar() -> MATLABScript
 swift.method           MATLABScript.comment(_:) : func comment(_ text: String) -> MATLABScript
@@ -1008,7 +1009,7 @@ swift.method           MATLABScript.plot(_:_:style:) : func plot(_ x: String, _ 
 swift.method           MATLABScript.scalar(_:_:) : func scalar(_ name: String, _ value: Double) throws(DSPError) -> MATLABScript
 swift.method           MATLABScript.semilogx(_:_:style:) : func semilogx(_ x: String, _ y: String, style: String? = nil) -> MATLABScript
 swift.method           MATLABScript.stem(_:_:style:) : func stem(_ x: String, _ y: String, style: String? = nil) -> MATLABScript
-swift.method           MATLABScript.subplot(_:_:_:) : func subplot(_ rows: Int, _ columns: Int, _ index: Int) -> MATLABScript
+swift.method           MATLABScript.subplot(_:_:_:) : func subplot(_ rows: Int, _ columns: Int, _ index: Int) throws(DSPError) -> MATLABScript
 swift.method           MATLABScript.title(_:) : func title(_ text: String) -> MATLABScript
 swift.method           MATLABScript.vector(_:_:) : func vector(_ name: String, _ values: [Double]) throws(DSPError) -> MATLABScript
 swift.method           MATLABScript.vector(_:_:) : func vector(_ name: String, _ values: [Float]) throws(DSPError) -> MATLABScript
@@ -1206,6 +1207,7 @@ swift.property         DSPEnvironment.resultRate : var resultRate: Double { get 
 swift.property         DSPEnvironment.sampleRate : var sampleRate: Double { get }
 swift.property         DSPEnvironment.sourceKind : var sourceKind: SourceKind { get }
 swift.property         DSPError.description : var description: String { get }
+swift.property         DSPError.errorDescription : var errorDescription: String? { get }
 swift.property         DSPError.stage : var stage: StagePath? { get }
 swift.property         DomainRule.name : let name: String
 swift.property         DomainTag.description : var description: String { get }

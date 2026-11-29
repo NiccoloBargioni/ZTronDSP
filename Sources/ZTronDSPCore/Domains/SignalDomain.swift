@@ -3,8 +3,12 @@
 /// A domain is a type with no values. It exists so that the compiler can check the order of
 /// stages: a stage names the domain it consumes and the one it produces, and a composition
 /// compiles only when they agree (§5.8, tier 1). `tag` is the same information at run time,
-/// for the checks made when a pipeline is attached (tier 2). It may be read on any thread and
-/// does not allocate, in every domain of the package.
+/// for the checks made when a pipeline is attached (tier 2). It may be read on any thread. In
+/// the package's domains it does not allocate. A domain written outside the package leaves
+/// `tag` to the default, which names the type and says which of `SampledSequence`,
+/// `RealVectorDomain` and `ScalarValuedDomain` it adopts; reading that one allocates. A domain
+/// that writes its own tag must give the answers its type gives, or the check made when a
+/// pipeline is attached refuses what the compiler accepts (ORD-2, CR-036).
 public protocol SignalDomain: Sendable {
     /// The domain as a run-time value.
     static var tag: DomainTag { get }
@@ -14,22 +18,22 @@ public protocol SignalDomain: Sendable {
 /// feature values at the feature rate. Sequence stages (gains, filters, rate changers) run on
 /// any sampled sequence and keep its domain.
 ///
-/// A type with no values, like every domain; its tag may be read on any thread and does not
-/// allocate.
+/// A type with no values, like every domain; its tag may be read on any thread, and in the
+/// package's domains it does not allocate (see ``SignalDomain``).
 public protocol SampledSequence: SignalDomain {}
 
 /// A domain whose frame is a vector of real numbers. Such a domain can be written to a
 /// `HeatmapFeed` and to a `Binding<[Float]>` (O-11).
 ///
-/// A type with no values, like every domain; its tag may be read on any thread and does not
-/// allocate.
+/// A type with no values, like every domain; its tag may be read on any thread, and in the
+/// package's domains it does not allocate (see ``SignalDomain``).
 public protocol RealVectorDomain: SignalDomain {}
 
 /// A domain whose frame is one value with a confidence. Such a domain can be written to a
 /// `Binding<Float>` and to a `Binding<ScalarFrame>` (O-11).
 ///
-/// A type with no values, like every domain; its tag may be read on any thread and does not
-/// allocate.
+/// A type with no values, like every domain; its tag may be read on any thread, and in the
+/// package's domains it does not allocate (see ``SignalDomain``).
 public protocol ScalarValuedDomain: SignalDomain {}
 
 // MARK: Spectra
@@ -229,8 +233,10 @@ public enum DomainTag: Hashable, Sendable, CustomStringConvertible {
     case novelty
     /// One value with a confidence (`Scalar`).
     case scalar
-    /// A domain defined outside the package, by name.
-    case custom(String)
+    /// A domain defined outside the package: its name, and whether its type adopts
+    /// `SampledSequence`, `RealVectorDomain` and `ScalarValuedDomain`. The default
+    /// ``SignalDomain/tag`` fills them in from the type (CR-036).
+    case custom(String, sampledSequence: Bool = false, realVector: Bool = false, scalarValued: Bool = false)
 
     /// What the bins of a spectrum are spaced by, as a run-time value.
     ///
@@ -278,6 +284,7 @@ public enum DomainTag: Hashable, Sendable, CustomStringConvertible {
     public var isSampledSequence: Bool {
         switch self {
         case .samples, .novelty, .scalar: true
+        case .custom(_, let sampledSequence, _, _): sampledSequence
         default: false
         }
     }
@@ -287,13 +294,18 @@ public enum DomainTag: Hashable, Sendable, CustomStringConvertible {
         switch self {
         case .spectrum(_, let values): values != .complex
         case .quefrency, .melCepstrum, .chroma, .lags, .tempoSpectrum: true
-        case .samples, .envelope, .novelty, .scalar, .custom: false
+        case .custom(_, _, let realVector, _): realVector
+        case .samples, .envelope, .novelty, .scalar: false
         }
     }
 
     /// True when a frame is one value with a confidence.
     public var isScalarValued: Bool {
-        self == .novelty || self == .scalar
+        switch self {
+        case .novelty, .scalar: true
+        case .custom(_, _, _, let scalarValued): scalarValued
+        default: false
+        }
     }
 
     /// True for a spectrum, whatever its axis and values.
@@ -302,12 +314,14 @@ public enum DomainTag: Hashable, Sendable, CustomStringConvertible {
         return false
     }
 
-    /// How a frame of the domain is delivered. A custom domain delivers real frames.
+    /// How a frame of the domain is delivered. A custom domain delivers scalar frames when it is
+    /// scalar valued, and real frames otherwise.
     public var frameKind: FrameKind {
         switch self {
         case .samples: .samples
         case .spectrum(_, let values): values == .complex ? .complex : .real
-        case .quefrency, .melCepstrum, .chroma, .lags, .tempoSpectrum, .custom: .real
+        case .quefrency, .melCepstrum, .chroma, .lags, .tempoSpectrum: .real
+        case .custom(_, _, _, let scalarValued): scalarValued ? .scalar : .real
         case .envelope: .envelope
         case .novelty, .scalar: .scalar
         }
@@ -342,7 +356,18 @@ public enum DomainTag: Hashable, Sendable, CustomStringConvertible {
         case .envelope: return "waveform envelope"
         case .novelty: return "novelty curve"
         case .scalar: return "scalar"
-        case .custom(let name): return name
+        case .custom(let name, _, _, _): return name
         }
+    }
+}
+
+extension SignalDomain {
+    /// The tag of a domain written outside the package: `.custom` with the type's full name
+    /// (`String(reflecting:)`) and what the type adopts (CR-036). Every domain of the package
+    /// states its own tag. Usable on any thread; it allocates the name and looks up three
+    /// conformances, so read it when a pipeline is attached, not on the analysis thread.
+    public static var tag: DomainTag {
+        .custom(String(reflecting: Self.self), sampledSequence: Self.self is any SampledSequence.Type,
+                realVector: Self.self is any RealVectorDomain.Type, scalarValued: Self.self is any ScalarValuedDomain.Type)
     }
 }

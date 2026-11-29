@@ -100,6 +100,16 @@ struct PositionalEnvironmentTests {
         #expect(downstream.blockSize == upstream.blockSize && downstream.channelCount == upstream.channelCount)
     }
 
+    /// A factor below 1 counts as 1, as every spec states its factors (A-20): the rate behind a
+    /// change is never +∞ or NaN.
+    @Test func aRateChangeFactorBelowOneCountsAsOne() {
+        let environment = DSPEnvironment(sampleRate: 48_000)
+        #expect(environment.changingRate(interpolation: 1, decimation: 0).sampleRate == 48_000)
+        #expect(environment.changingRate(interpolation: 0, decimation: 0).sampleRate == 48_000)
+        #expect(environment.changingRate(interpolation: 2, decimation: -3).sampleRate == 96_000)
+        #expect(environment.changingRate(interpolation: 0, decimation: 2).sampleRate == 24_000)
+    }
+
     @Test func spectralKeysExistOnlyInsideASpectralScope() {
         let samples = DSPEnvironment(sampleRate: 48_000, channelCount: 2)
         #expect(samples.frameSize == nil && samples.hopSize == nil && samples.featureRate == nil)

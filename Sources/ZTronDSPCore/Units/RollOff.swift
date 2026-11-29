@@ -9,8 +9,9 @@ public enum RollOffRounding: Hashable, Sendable {
     case exact(relativeTolerance: Double = 0.02)
     /// Take the nearest whole order.
     case nearest
-    /// Take the smallest whole order whose slope is at least the one requested (to within one
-    /// part in a million, so that 6.0206 dB per octave is order 1).
+    /// Take the smallest whole order whose slope is at least the one requested; a slope within
+    /// 10⁻⁶ relative of a whole order is that order, so that the rounded figure 6.0206 dB per
+    /// octave is order 1 (CR-029).
     case up
 }
 
@@ -110,9 +111,9 @@ public struct RollOff: Hashable, Sendable, CustomStringConvertible {
         case .nearest:
             result = nearest
         case .up:
-            // A slope within one part in a million of a whole order is that order, so the
-            // usual rounded figure, 6.0206 dB per octave, is order 1 and not order 2.
-            result = abs(orders - nearest) <= 1e-6 * max(1, nearest) ? nearest : orders.rounded(.up)
+            // CR-029 item 1 (Proposed): a slope within 10⁻⁶ relative of a whole order is that order,
+            // so the rounded figure 6.0206 dB per octave is order 1; any other slope is rounded up.
+            result = abs(orders - nearest) <= 1e-6 * nearest ? nearest : orders.rounded(.up)
         }
         guard result >= 1 else {
             throw .invalidParameter(stage: .none, parameter: "rollOff", reason: "\(self) is less than half an order: the smallest filter has order 1 (\(String(format: "%.2f", Self.decibelsPerOctavePerOrder)) dB per octave)")
@@ -125,7 +126,7 @@ public struct RollOff: Hashable, Sendable, CustomStringConvertible {
         switch unit {
         case .decibelsPerOctave: "\(value) dB per octave"
         case .decibelsPerDecade: "\(value) dB per decade"
-        case .order: "order \(Int(value))"
+        case .order: Int(exactly: value).map { "order \($0)" } ?? "order \(String(format: "%.0f", value))"
         }
     }
 }

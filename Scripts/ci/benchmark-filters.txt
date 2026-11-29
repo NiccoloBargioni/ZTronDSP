@@ -12,3 +12,4 @@ ZTronDSPMetalTests/CalibrationTests
 ZTronDSPAnalysisTests/ConstantQKernelTests
 ZTronDSPAnalysisTests/AnalysisCalibrationTests
 ZTronDSPAnalysisTests/FullAnalysisAuditTests
+ZTronDSPCoreTests/ToolkitBenchmarkTests

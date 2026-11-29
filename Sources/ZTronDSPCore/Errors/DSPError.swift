@@ -1,3 +1,5 @@
+import Foundation
+
 /// Every error the package's public API throws (§9.3). Public throwing API is typed:
 /// `throws(DSPError)`.
 ///
@@ -119,4 +121,10 @@ extension DSPError: CustomStringConvertible {
             return "The work was cancelled"
         }
     }
+}
+
+extension DSPError: LocalizedError {
+    /// The ``description``, so that `localizedDescription` reads as it does. Usable on any thread; it
+    /// allocates the text.
+    public var errorDescription: String? { description }
 }

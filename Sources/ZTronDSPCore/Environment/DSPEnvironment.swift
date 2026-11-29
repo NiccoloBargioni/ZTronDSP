@@ -51,6 +51,12 @@ public struct DSPEnvironment: Hashable, Sendable {
     ///
     /// The engine resolves the environment of an attachment from its source (ATT-3). Create
     /// one yourself to design or test away from a source.
+    ///
+    /// It takes the values as given and checks none of them:
+    /// `DSPEnvironment(sampleRate: -1).nyquistFrequency` is −0.5, and a block size of 0 stays 0.
+    /// The engine makes an environment only from a valid format (`SignalFormat.isValid`) and a
+    /// block of at least one frame. The plan compiler refuses, by name, a stage that leaves
+    /// behind it a rate, a frame or a hop no plan can count in (§9.3).
     public init(sampleRate: Double = 48_000, channelCount: Int = 1, blockSize: Int = 512, isRealTime: Bool = false) {
         storedSampleRate = sampleRate
         storedChannelCount = channelCount
@@ -86,7 +92,10 @@ public struct DSPEnvironment: Hashable, Sendable {
     }
 
     /// Samples per second of the sequence at this point. Downstream of a step that produces a
-    /// novelty curve or a scalar it is the feature rate.
+    /// novelty curve or a scalar it is the feature rate. Behind a rate change it is
+    /// `rate · interpolation / decimation`, computed in `Double`: a change and its inverse can
+    /// differ from the rate before them in the last digit (44 100 ÷ 41 × 41 gives
+    /// 44 099.999 999 999 99).
     public var sampleRate: Double { storedSampleRate }
     /// `sampleRate / 2`.
     public var nyquistFrequency: Double { storedSampleRate / 2 }
@@ -180,8 +189,11 @@ public struct DSPEnvironment: Hashable, Sendable {
         return copy
     }
 
-    /// Downstream of a stage that multiplies the rate by `interpolation / decimation`.
+    /// Downstream of a stage that multiplies the rate by `interpolation / decimation`. A factor
+    /// below 1 counts as 1.
     package func changingRate(interpolation: Int, decimation: Int) -> DSPEnvironment {
+        // A factor below 1 counts as 1, as every spec states its factors (NUM-1).
+        let interpolation = max(interpolation, 1), decimation = max(decimation, 1)
         var copy = self
         copy.storedSampleRate = storedSampleRate * Double(interpolation) / Double(decimation)
         return copy

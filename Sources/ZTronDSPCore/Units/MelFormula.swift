@@ -50,16 +50,19 @@ public struct HTKMelFormula: MelFormula {
     /// The formula; it has no parameters.
     public init() {}
 
-    /// `2 595 · log₁₀(1 + hertz / 700)`.
+    @usableFromInline static let melsPerNeper = 2_595 / Foundation.log(10.0)
+
+    /// `2 595 · log₁₀(1 + hertz / 700)`, computed as `(2 595 / ln 10) · log1p(hertz / 700)`, which keeps its
+    /// digits below 10 Hz.
     @inlinable
     public func mel(fromHertz hertz: Double) -> Double {
-        2_595 * Foundation.log10(1 + hertz / 700)
+        Self.melsPerNeper * Foundation.log1p(hertz / 700)
     }
 
-    /// The inverse: `700 · (10^(mel / 2 595) − 1)`.
+    /// The inverse, `700 · (10^(mel / 2 595) − 1)`, computed as `700 · expm1(mel · ln 10 / 2 595)`.
     @inlinable
     public func hertz(fromMel mel: Double) -> Double {
-        700 * (Foundation.pow(10, mel / 2_595) - 1)
+        700 * Foundation.expm1(mel / Self.melsPerNeper)
     }
 }
 

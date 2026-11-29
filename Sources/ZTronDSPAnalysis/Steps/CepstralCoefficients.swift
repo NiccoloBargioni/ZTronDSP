@@ -53,8 +53,9 @@ public struct CepstralCoefficients: PipelineStage {
         context.emit(.analysis(AnalysisStep(
             name: "CepstralCoefficients", key: Key(bands: bands, count: count), output: .real(count: count), scope: .axis(.indices(count: count))
         ) { () throws(DSPError) -> any AnalysisNode in
-            // The length rule decides, by arithmetic (E-09).
-            if DSP.isFastLength(bands) { return try CosineTransformNode(bands: bands, count: count) }
+            // The length rule decides, by arithmetic (E-09); the DCT takes a fast length of at
+            // least 16 only (`vDSP.h`).
+            if bands >= 16, DSP.isFastLength(bands) { return try CosineTransformNode(bands: bands, count: count) }
             return try CosineBasisNode(bands: bands, count: count, isInverse: false)
         }))
     }

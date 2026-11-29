@@ -133,6 +133,21 @@ private struct RatedNode: PipelineStage {
     }
 }
 
+/// A framing step that states the frame and the hop it is given.
+private struct FramedNode: PipelineStage {
+    typealias Input = Samples
+    typealias Output = Spectrum<LinearFrequency, MagnitudeValues>
+    let frameSize: Int
+    let hopSize: Int
+
+    func lower(_ context: inout LoweringContext) throws(DSPError) {
+        context.emit(.analysis(AnalysisStep(
+            name: "FramedNode", key: self, output: .real(count: 3),
+            scope: .spectral(frameSize: frameSize, hopSize: hopSize, axis: .linearFrequency(binCount: 3, nyquist: 24_000))
+        ) { () throws(DSPError) -> any AnalysisNode in PassingNode(frames: 0) }))
+    }
+}
+
 /// §9.3: nothing a caller can state makes the package trap. A ramp, a latency, a block size and
 /// a rate come from outside: from a stage written outside the package, a source, an engine's
 /// initialiser. Where a plan is compiled or a source attached, each is counted in frames, and
@@ -473,5 +488,48 @@ struct CountableValueRegressionTests {
         let passed = try Pipeline { SlowNode(seconds: .nan) }.process(signal, format: format, blockSize: 64)
         let values = try Pipeline { RatedNode(rate: 750) }.process(signal, format: format, blockSize: 64)
         #expect(passed == signal && values.isEmpty)
+    }
+
+    /// A framing step states its frame and its hop, and `frequencyResolution` and `featureRate`
+    /// behind it divide by them (B-5): a frame or a hop of less than one sample is refused where
+    /// the pipeline is lowered, by the stage's name. Before, the plan compiled, nothing was
+    /// thrown, and both figures were +∞ for the stages behind it.
+    @Test func aStageThatLeavesNoFrameOrNoHopIsRefusedByName() throws {
+        for frameSize in [0, -1] {
+            let error = refusal { () throws(DSPError) in
+                _ = try Pipeline { FramedNode(frameSize: frameSize, hopSize: 2) }.process(signal, format: format, blockSize: 64)
+            }
+            #expect(named(error) == "FramedNode[0].frameSize", "frames of \(frameSize): \(String(describing: error))")
+        }
+        for hopSize in [0, -5] {
+            let error = refusal { () throws(DSPError) in
+                _ = try Pipeline { FramedNode(frameSize: 4, hopSize: hopSize) }.process(signal, format: format, blockSize: 64)
+            }
+            #expect(named(error) == "FramedNode[0].hopSize", "a hop of \(hopSize): \(String(describing: error))")
+        }
+        let none = refusal { () throws(DSPError) in
+            _ = try Pipeline { FramedNode(frameSize: 0, hopSize: 2) }.process(signal, format: format, blockSize: 64)
+        }
+        #expect(none == .invalidParameter(stage: StagePath().appending("FramedNode", index: 0), parameter: "frameSize",
+                                          reason: "the stage leaves frames of 0 samples, which is not a positive count"))
+        // A frame and a hop of whole samples are the stage's own business. `PassingNode` emits
+        // nothing for a vector output, so no frame comes out.
+        let frames = try Pipeline { FramedNode(frameSize: 4, hopSize: 2) }.process(signal, format: format, blockSize: 64)
+        #expect(frames.isEmpty)
+    }
+
+    /// A rate change of the app's own states its factor, and the kernel refuses one below 1 by
+    /// name (`StockKernels`): the clamp in `changingRate` is not reachable from outside (A-20).
+    @Test func aSubsampleFactorBelowOneIsRefusedByName() {
+        for factor in [0, -3] {
+            let error = refusal { () throws(DSPError) in
+                _ = try Pipeline { TestSubsample(by: factor) }.process(signal, format: format, blockSize: 64)
+            }
+            #expect(named(error) == "TestSubsample[0].factor", "factor \(factor): \(String(describing: error))")
+            // Read outside `#expect`: with an optional chain in its receiver the macro calls
+            // `contains` through `?.` and asserts nothing.
+            let description = error?.description ?? ""
+            #expect(description.contains("a factor lies between 1 and 4 096, not \(factor)"), "\(String(describing: error))")
+        }
     }
 }

@@ -45,11 +45,13 @@ public struct Amplification: Hashable, Sendable, CustomStringConvertible {
     /// Amplitude decibels, clamped at the default floor of −160 dB.
     public var decibels: Double { decibels(floor: DSP.decibelFloor) }
 
-    /// Amplitude decibels, clamped at `floor`.
+    /// Amplitude decibels, clamped at `floor`. A stated NaN gives the floor, and ±∞ gives the floor
+    /// or `Double.greatestFiniteMagnitude`. A floor that is not finite counts as `DSP.decibelFloor`.
     public func decibels(floor: Double) -> Double {
-        switch unit {
-        case .linear: DSP.decibels(fromAmplitude: value, floor: floor)
-        case .decibels: max(value, floor)
+        let lowest = floor.isFinite ? floor : DSP.decibelFloor
+        return switch unit {
+        case .linear: DSP.decibels(fromAmplitude: value, floor: lowest)
+        case .decibels: value.isNaN ? lowest : min(max(value, lowest), .greatestFiniteMagnitude)
         }
     }
 
@@ -94,21 +96,33 @@ extension DSP {
 
     // MARK: Scalars
 
-    /// `20·log₁₀(|amplitude| / reference)`, clamped at `floor`. Zero, and a reference that is not
-    /// positive, give the floor; no NaN and no infinity is returned (NUM-1). Usable on any thread,
+    /// `20·log₁₀(|amplitude| / reference)`, clamped at `floor`. Where the ratio is not a normal
+    /// number, the level is computed as `20·(log₁₀|amplitude| − log₁₀ reference)`, so two finite
+    /// arguments give a finite level. Zero, NaN and a reference that is not positive give the floor.
+    /// An infinite argument gives `Double.greatestFiniteMagnitude`. A floor that is not finite
+    /// counts as ``decibelFloor``. No NaN and no infinity is returned (NUM-1). Usable on any thread,
     /// the analysis thread included; it does not allocate.
     public static func decibels(fromAmplitude amplitude: Double, reference: Double = 1, floor: Double = decibelFloor) -> Double {
+        let lowest = floor.isFinite ? floor : decibelFloor
         let magnitude = abs(amplitude)
-        guard reference > 0, magnitude > 0, magnitude.isFinite else { return magnitude == .infinity && reference > 0 ? .greatestFiniteMagnitude : floor }
-        return max(20 * log10(magnitude / reference), floor)
+        guard reference > 0, magnitude > 0, magnitude.isFinite else { return magnitude == .infinity && reference > 0 ? .greatestFiniteMagnitude : lowest }
+        let ratio = magnitude / reference
+        let level = ratio.isNormal ? 20 * log10(ratio) : 20 * (log10(magnitude) - log10(reference))
+        return max(level, lowest)
     }
 
-    /// `10·log₁₀(power / reference)`, clamped at `floor`. Zero, a negative power, and a reference
-    /// that is not positive, give the floor. Usable on any thread, the analysis thread included; it
-    /// does not allocate.
+    /// `10·log₁₀(power / reference)`, clamped at `floor`. Where the ratio is not a normal number,
+    /// the level is computed as `10·(log₁₀ power − log₁₀ reference)`, so two finite arguments give a
+    /// finite level. Zero, a negative power, NaN and a reference that is not positive give the
+    /// floor. A power of +∞ gives `Double.greatestFiniteMagnitude`. A floor that is not finite counts
+    /// as ``decibelFloor``. No NaN and no infinity is returned (NUM-1). Usable on any thread, the
+    /// analysis thread included; it does not allocate.
     public static func decibels(fromPower power: Double, reference: Double = 1, floor: Double = decibelFloor) -> Double {
-        guard reference > 0, power > 0, power.isFinite else { return power == .infinity && reference > 0 ? .greatestFiniteMagnitude : floor }
-        return max(10 * log10(power / reference), floor)
+        let lowest = floor.isFinite ? floor : decibelFloor
+        guard reference > 0, power > 0, power.isFinite else { return power == .infinity && reference > 0 ? .greatestFiniteMagnitude : lowest }
+        let ratio = power / reference
+        let level = ratio.isNormal ? 10 * log10(ratio) : 10 * (log10(power) - log10(reference))
+        return max(level, lowest)
     }
 
     /// `reference · 10^(decibels / 20)`. Usable on any thread, the analysis thread included; it
@@ -127,7 +141,9 @@ extension DSP {
 
     /// Amplitudes to decibels, in place or into another buffer (`vDSP_vdbcon`). Magnitudes are
     /// taken first and clamped at the floor, so zeros, negative values and NaN all come out as
-    /// the floor. Allocation-free; callable on the analysis thread.
+    /// the floor. An infinite amplitude of either sign comes out as the decibels of
+    /// `Float.greatestFiniteMagnitude`: about 770.64 dB at reference 1. A floor that is not finite
+    /// counts as ``decibelFloor``. Allocation-free; callable on the analysis thread.
     public static func decibels(
         fromAmplitude amplitude: UnsafePointer<Float>, into result: UnsafeMutablePointer<Float>, count: Int,
         reference: Float = 1, floor: Float = Float(decibelFloor)
@@ -139,7 +155,9 @@ extension DSP {
     }
 
     /// Powers to decibels, in place or into another buffer (`vDSP_vdbcon`). Zeros, negative
-    /// values and NaN come out as the floor. Allocation-free; callable on the analysis thread.
+    /// values, −∞ and NaN come out as the floor, and +∞ as about 385.32 dB at reference 1. A floor
+    /// that is not finite counts as ``decibelFloor``. Allocation-free; callable on the analysis
+    /// thread.
     public static func decibels(
         fromPower power: UnsafePointer<Float>, into result: UnsafeMutablePointer<Float>, count: Int,
         reference: Float = 1, floor: Float = Float(decibelFloor)
@@ -153,22 +171,21 @@ extension DSP {
     private static func convertClamped(
         _ values: UnsafeMutablePointer<Float>, _ length: vDSP_Length, reference: Float, floor: Float, divisor: Float, flag: UInt32
     ) {
+        var lowest = floor.isFinite ? floor : Float(decibelFloor)
         guard reference > 0 else {
-            var fill = floor
-            vDSP_vfill(&fill, values, 1, length)
+            vDSP_vfill(&lowest, values, 1, length)
             return
         }
         // Clamp in the linear domain first, so the logarithm never sees zero. `vDSP_vthres`
         // is the one vDSP threshold that compares (it writes 0 for a NaN, where `vDSP_vclip`,
         // `vDSP_vthr` and `vDSP_vmax` pass a NaN through), so it goes first.
-        var low = reference * powf(10, floor / divisor)
+        var low = reference * powf(10, lowest / divisor)
         if low < .leastNormalMagnitude { low = .leastNormalMagnitude }
         var high = Float.greatestFiniteMagnitude
         vDSP_vthres(values, 1, &low, values, 1, length)
         vDSP_vclip(values, 1, &low, &high, values, 1, length)
         var zeroReference = reference
         vDSP_vdbcon(values, 1, &zeroReference, values, 1, length, flag)
-        var lowest = floor
         var highest = Float.greatestFiniteMagnitude
         vDSP_vclip(values, 1, &lowest, &highest, values, 1, length)
     }

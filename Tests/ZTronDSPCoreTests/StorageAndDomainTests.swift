@@ -82,12 +82,27 @@ struct AlignedBufferTests {
 
     @Test(.disabled(if: AllocationAudit.isUnderThreadSanitizer, "the sanitizer's allocator hides the heap from the probe"))
     func storageIsFreedWithTheBuffer() throws {
-        var buffer: AlignedBuffer<Double>? = try AlignedBuffer<Double>(count: 1_000_000)
-        weak let observed = buffer
-        #expect(observed != nil)
-        let counts = try countAllocations { buffer = nil }
-        #expect(observed == nil)
-        #expect(counts.deallocations >= 1, "releasing the buffer frees its storage")
+        // A-10, B-2: the region makes the instance and its storage and frees both, so a lost
+        // `free` shows as a deallocation missing.
+        _ = try AlignedBuffer<Double>(count: 16)   // the class's first use, outside the count
+        let counts = try countAllocations {
+            var buffer = try? AlignedBuffer<Double>(count: 1_000_000)
+            Benchmark.blackHole(buffer)
+            buffer = nil
+        }
+        #expect(counts.bytes >= 8_000_000, "the storage is allocated inside the region: \(counts)")
+        #expect(counts.allocations >= 2, "the instance and its storage: \(counts)")
+        #expect(counts.deallocations == counts.allocations, "releasing the buffer frees its storage: \(counts)")
+    }
+
+    /// A copy into an empty buffer writes nothing, not even into the one element an empty buffer
+    /// still allocates (B-19).
+    @Test func aCopyIntoAnEmptyBufferWritesNothing() throws {
+        let none = try AlignedBuffer<Float>(count: 0)
+        var five: Float = 5
+        none.copy(from: &five, count: 1)
+        #expect(none.count == 0)
+        #expect(none[0] == 0, "the hidden element of an empty buffer stays zero")
     }
 
     @Test func aBufferIsAReferenceNotACopy() throws {
@@ -182,6 +197,11 @@ struct AudioBlockTests {
     @Test func blockAccessIsAllocationFree() throws {
         let buffer = try AudioBuffer(channelCount: 2, capacity: 512)
         let other = try AudioBuffer(channelCount: 2, capacity: 512)
+        // A first use outside the audit (B-29). The one allocation B-29 saw is the runtime making
+        // the buffer type's metadata, the first time a buffer is handed to a generic function
+        // (`Benchmark.blackHole`); the accessor and a write through it allocate nothing, the first
+        // call included (measured in Debug and in Release), and the audit covers both.
+        let warm = buffer.block().samples(ofChannel: 0); warm[0] = 0.25
         expectNoAllocations {
             var block = buffer.block()
             var channel = 0
@@ -195,6 +215,7 @@ struct AudioBlockTests {
                 channel += 1
             }
             block.setFrameCount(256)
+            let valid = block.samples(ofChannel: 1); valid[0] = 0.5
             var target = other.block()
             target.copy(from: block)
             target.clear()
@@ -270,6 +291,41 @@ struct SignalDomainTests {
         }
         #expect(Envelope.tag.frameKind == .envelope)
         #expect(Novelty.tag.frameKind == .scalar && Scalar.tag.frameKind == .scalar)
+    }
+
+    /// Every column of §5.2 for each of the 21 stock domains, at the type level and through the
+    /// tag (B-30). The rows are the section's, written by hand.
+    @Test func everyStockDomainHasTheCapabilitiesOfSection52() {
+        func sequence<D: SignalDomain>(_: D.Type) -> Bool { D.self is any SampledSequence.Type }
+        func vector<D: SignalDomain>(_: D.Type) -> Bool { D.self is any RealVectorDomain.Type }
+        func scalar<D: SignalDomain>(_: D.Type) -> Bool { D.self is any ScalarValuedDomain.Type }
+        // (sampled sequence, real vector, scalar valued, delivered as), per row of §5.2.
+        func row<D: SignalDomain>(_ domain: D.Type, _ expected: (Bool, Bool, Bool, DomainTag.FrameKind), _ name: String) {
+            #expect((sequence(domain), vector(domain), scalar(domain)) == (expected.0, expected.1, expected.2), "\(name): the protocols")
+            #expect((D.tag.isSampledSequence, D.tag.isRealVector, D.tag.isScalarValued) == (expected.0, expected.1, expected.2), "\(name): the tag")
+            #expect(D.tag.frameKind == expected.3, "\(name): delivered as")
+        }
+        row(Samples.self, (true, false, false, .samples), "Samples")
+        row(Spectrum<LinearFrequency, ComplexValues>.self, (false, false, false, .complex), "linear complex")
+        row(Spectrum<MelFrequency, ComplexValues>.self, (false, false, false, .complex), "mel complex")
+        row(Spectrum<ConstantQFrequency, ComplexValues>.self, (false, false, false, .complex), "constant-Q complex")
+        row(Spectrum<LinearFrequency, MagnitudeValues>.self, (false, true, false, .real), "linear magnitude")
+        row(Spectrum<LinearFrequency, PowerValues>.self, (false, true, false, .real), "linear power")
+        row(Spectrum<LinearFrequency, DecibelValues>.self, (false, true, false, .real), "linear decibels")
+        row(Spectrum<MelFrequency, MagnitudeValues>.self, (false, true, false, .real), "mel magnitude")
+        row(Spectrum<MelFrequency, PowerValues>.self, (false, true, false, .real), "mel power")
+        row(Spectrum<MelFrequency, DecibelValues>.self, (false, true, false, .real), "mel decibels")
+        row(Spectrum<ConstantQFrequency, MagnitudeValues>.self, (false, true, false, .real), "constant-Q magnitude")
+        row(Spectrum<ConstantQFrequency, PowerValues>.self, (false, true, false, .real), "constant-Q power")
+        row(Spectrum<ConstantQFrequency, DecibelValues>.self, (false, true, false, .real), "constant-Q decibels")
+        row(Quefrency.self, (false, true, false, .real), "Quefrency")
+        row(MelCepstrum.self, (false, true, false, .real), "MelCepstrum")
+        row(Chroma.self, (false, true, false, .real), "Chroma")
+        row(Lags.self, (false, true, false, .real), "Lags")
+        row(TempoSpectrum.self, (false, true, false, .real), "TempoSpectrum")
+        row(Envelope.self, (false, false, false, .envelope), "Envelope")
+        row(Novelty.self, (true, false, true, .scalar), "Novelty")
+        row(Scalar.self, (true, false, true, .scalar), "Scalar")
     }
 
     @Test func valueKindsFollowTheirProtocols() {
@@ -432,6 +488,27 @@ struct FeedAxisTests {
         let all: [FeedAxis] = [.linearFrequency(binCount: 2, nyquist: 1), .mel(centers: [1]), .constantQ(minimumFrequency: 1, binsPerOctave: 12, binCount: 2),
                                .pitchClasses, .lags(count: 2, sampleRate: 1), .quefrency(count: 2, sampleRate: 1), .tempo(beatsPerMinute: [1]), .indices(count: 2)]
         #expect(Set(all).count == 8)
+    }
+
+    /// A negative count is no rows (A-26, B-23), and an axis without rows gives 0 for any row.
+    @Test func aNegativeCountIsNoRows() {
+        let axes: [FeedAxis] = [.linearFrequency(binCount: -1, nyquist: 24_000), .constantQ(minimumFrequency: 10, binsPerOctave: 12, binCount: -3),
+                                .lags(count: -5, sampleRate: 48_000), .quefrency(count: -1, sampleRate: 48_000), .indices(count: -2)]
+        for axis in axes {
+            #expect(axis.rowCount == 0, "\(axis)")
+            #expect(axis.value(ofRow: 0) == 0, "\(axis)")
+        }
+    }
+
+    /// The figures an axis takes as given give what its documentation says (A-26, B-23).
+    @Test func degenerateFiguresGiveWhatTheDocumentationSays() {
+        #expect(FeedAxis.constantQ(minimumFrequency: 10, binsPerOctave: 0, binCount: 4).value(ofRow: 3) == 80, "less than one bin per octave counts as one: 10 · 2³")
+        #expect(FeedAxis.linearFrequency(binCount: 2, nyquist: .nan).value(ofRow: 1).isNaN)
+        let unbounded = FeedAxis.linearFrequency(binCount: 5, nyquist: .infinity)
+        #expect(unbounded.value(ofRow: 0).isNaN, "0 · ∞")
+        #expect(unbounded.value(ofRow: 1) == .infinity)
+        #expect(FeedAxis.lags(count: 4, sampleRate: 4.9e-324).value(ofRow: 3) == .infinity, "3 / 4.9e-324 is beyond the range of Double")
+        #expect(FeedAxis.mel(centers: [.nan]) != FeedAxis.mel(centers: [.nan]), "two axes made of a NaN are not equal")
     }
 }
 

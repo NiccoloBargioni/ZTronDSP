@@ -193,7 +193,7 @@ extension CalibrationReport: MATLABExportable {
         let columns = measurements.count > 1 ? 2 : 1
         let rows = (measurements.count + columns - 1) / columns
         for (position, measurement) in measurements.enumerated() {
-            script = script.subplot(rows, columns, position + 1)
+            script = try script.subplot(rows, columns, position + 1)
             var legend: [String] = []
             for (index, curve) in measurement.curves.enumerated() {
                 let style = Self.styles[index % Self.styles.count]
