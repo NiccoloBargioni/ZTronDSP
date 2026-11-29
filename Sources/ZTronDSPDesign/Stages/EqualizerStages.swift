@@ -357,6 +357,11 @@ public struct HighShelf: SequenceStage, IIRSystemElement {
 /// shape; in exchange the gain at the Nyquist frequency is not 0 dB. See
 /// ``MatchedPeakDesign``.
 ///
+/// `.q(Q)` is not the Cookbook's α = sin ω₀ / 2Q of §6.3.5: near the Nyquist frequency the
+/// band is wider than the Cookbook's for the same Q (6 814 Hz against 3 277 Hz at 13 230 Hz,
+/// +12 dB, Q = 2, 44.1 kHz). Give the band as `.hertz` or `.octaves` to have it met on the
+/// digital axis (CR-038 item 4).
+///
 /// ```swift
 /// MatchedPeak(center: .hertz(12_000), gain: .decibels(6), bandwidth: .octaves(1))
 /// ```

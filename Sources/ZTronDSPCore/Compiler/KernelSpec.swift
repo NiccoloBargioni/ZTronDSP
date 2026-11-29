@@ -330,14 +330,18 @@ public enum KernelSpec: Hashable, Sendable {
     case gain(factor: Float, ramp: TimeInterval)
     /// Gains applied one after another, every channel alike: what adjacent gains fuse into
     /// (F1). The factors are applied in sequence, not multiplied into one, so the output is
-    /// bit-identical to that of the separate gains.
+    /// bit-identical to that of the separate gains. Every factor ramps over `ramp`: gains whose
+    /// ramps are not the same count of frames are not fused (F1). A command changes only the
+    /// factors whose value it changes.
     case gainCascade(factors: [Float], ramp: TimeInterval)
     /// A gain per channel.
     case channelGains(factors: [Float], ramp: TimeInterval)
     /// Second-order sections in series, in single or double precision (REAL-1, REAL-3).
     /// `.automatic` is not a precision a kernel can run in: the stage resolves it first.
     case biquad(sections: [BiquadSection], precision: BiquadPrecision)
-    /// An FIR; `latency` is its delay in frames, (taps − 1) / 2 when it is linear-phase.
+    /// An FIR; `latency` is the whole frames of its delay, ⌊(taps − 1) / 2⌋ when it is
+    /// linear-phase; a stage adds the half frame of an even length to the environment
+    /// (`LoweringContext.addLatency(_:)`).
     case fir(taps: [Float], latency: Int)
     /// Low-pass by `taps`, then keep every `factor`-th sample.
     case decimator(factor: Int, taps: [Float], latency: Int)

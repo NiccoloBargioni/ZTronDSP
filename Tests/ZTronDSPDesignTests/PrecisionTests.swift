@@ -249,9 +249,10 @@ struct PrecisionTests {
         let resonators = IIRSystem { for _ in 0 ..< 8 { Pole(radius: 0.9999999, frequency: .hertz(1_000)) } }
         let sections = try resonators.secondOrderSections(sampleRate: 48_000).spreadingGain()
         #expect(sections.sections.contains { !Float($0.b0).isFinite } && sections.sections.allSatisfy { $0.b0.isFinite })
-        // Measured: what is not a finite number in single precision is an infinite deviation,
-        // not one that is passed by.
-        #expect(try sections.singleVersusDoubleDeviation() == .infinity)
+        // Measured: what is not a finite number in single precision is the largest finite
+        // deviation (NUM-1: no infinity in a result), not one that is passed by.
+        let measured = try sections.singleVersusDoubleDeviation()
+        #expect(measured == .greatestFiniteMagnitude && measured.isFinite)
         #expect(try sections.recommendedPrecision() == .double)
         // `.automatic` therefore runs it in double precision, and `.single` is refused where the plan is compiled.
         let stage = Pipeline { Filter(resonators) }
@@ -265,12 +266,73 @@ struct PrecisionTests {
         expectClose(output, cascadeReference(input, sections), .deviationBelow(decibels: -100))
         // A gain no sample holds: both outputs leave the range, and the figure says so.
         let loud = SecondOrderSections(sections: [.init(b0: 1e39, b1: 0, b2: 0, a1: -0.5, a2: 0)])
-        #expect(try loud.singleVersusDoubleDeviation() == .infinity && loud.recommendedPrecision() == .double)
+        let loudly = try loud.singleVersusDoubleDeviation()
+        #expect(try loudly == .greatestFiniteMagnitude && loudly.isFinite && loud.recommendedPrecision() == .double)
         let report = try SystemAnalysis.analyse(loud, sampleRate: 48_000)
-        #expect(report.singleVersusDoubleDeviation == .infinity && report.recommendedPrecision == .double)
+        #expect(report.singleVersusDoubleDeviation == .greatestFiniteMagnitude && report.singleVersusDoubleDeviation?.isFinite == true
+                && report.recommendedPrecision == .double)
         #expect(report.roundOffNoiseGain(precision: .single) != nil, "the node of the section is followed by nothing: its gain is that of the poles alone")
         // A response that leaves the range of a sample on its way to the output: no finite round-off figure.
         let beyond = try SystemAnalysis.analyse(resonators, sampleRate: 48_000)
-        #expect(beyond.isStable && beyond.roundOffNoiseGain(precision: .double) == .infinity && beyond.singleVersusDoubleDeviation == .infinity)
+        #expect(beyond.isStable && beyond.roundOffNoiseGain(precision: .double) == .greatestFiniteMagnitude && beyond.roundOffNoiseGain(precision: .double)?.isFinite == true
+                && beyond.singleVersusDoubleDeviation == .greatestFiniteMagnitude && beyond.singleVersusDoubleDeviation?.isFinite == true)
+    }
+
+    // MARK: Fix cycle 1 of M4b, D7
+
+    /// I-2 (D7.2): a numerator coefficient that single precision holds only as a subnormal
+    /// number. `.single` is refused, `.automatic` runs the cascade in double precision without
+    /// measuring it on outputs that are themselves subnormal, and `.double` runs it. What
+    /// counts is the largest coefficient of each numerator: a subnormal one beside a normal one
+    /// is not refused.
+    @Test func aNumeratorBelowTheNormalRangeOfSinglePrecisionRunsInDouble() throws {
+        let quiet = Pipeline { Filter(IIRSystem { Section(b: [1e-40, 0, 0]) }) }
+        let refused = thrownError { _ = try loweredKernels(quiet.environment(\.biquadPrecision, .single)) }
+        #expect(refused?.invalidParameterName == "sections", "\(String(describing: refused))")
+        #expect(refused?.invalidParameterReason?.contains("below what single precision holds as a normal number") == true, "\(String(describing: refused))")
+        #expect(try chosenPrecision(quiet, sampleRate: 48_000) == .double, "`.automatic`")
+        #expect(try chosenPrecision(quiet.environment(\.biquadPrecision, .double), sampleRate: 48_000) == .double)
+        let mixed = Pipeline { Filter(IIRSystem { Section(b: [1, 0, 1e-40]) }) }
+        #expect(try chosenPrecision(mixed.environment(\.biquadPrecision, .single), sampleRate: 48_000) == .single)
+        #expect(FilterLowering.numeratorsAreNormalInSinglePrecision([BiquadSection(b0: 0, b1: 0, b2: 0, a1: 0, a2: 0)]), "a numerator of zeros")
+        #expect(FilterLowering.numeratorsAreNormalInSinglePrecision([BiquadSection(b0: 1e39, b1: 0, b2: 0, a1: 0, a2: 0)]), "beyond range: the overflow guard's")
+        #expect(!FilterLowering.numeratorsAreNormalInSinglePrecision([.init(b0: 1, b1: 0, b2: 0, a1: 0, a2: 0), .init(b0: 1e-46, b1: 0, b2: 0, a1: 0, a2: 0)]),
+                "a numerator that narrows to zero")
+    }
+
+    /// I-3 (D7.3), a pin: when the running product of the sections' peaks leaves the range of
+    /// a double, `spreadingGain()` returns the cascade as it was given (the guard at
+    /// `Realization.swift:46`), and the measurement then judges it. Forty resonators 10⁻⁹ from
+    /// the unit circle at a quarter of the band, which is index 64 of the grid: each peaks at
+    /// about 7.07·10⁸ there, and the product overflows at the 35th.
+    @Test func aCascadeWhoseGainsMultiplyBeyondRangeIsLeftUnspread() throws {
+        let resonators = IIRSystem { for _ in 0 ..< 40 { Pole(radius: 1 - 1e-9, frequency: .radiansPerSample(.pi / 4)) } }
+        let sections = try resonators.secondOrderSections(sampleRate: 48_000)
+        #expect(sections.sections.count == 40)
+        #expect(sections.spreadingGain() == sections, "left unspread")
+        #expect(sections.sections.allSatisfy { $0.coefficients.allSatisfy(\.isFinite) })
+        #expect(try sections.recommendedPrecision() == .double)
+    }
+
+    /// N-1 (D7.6): a signal has from 1 to `UInt32.max` channels, and the measurement at a
+    /// stage's place refuses any other count, accelerated or not, in both public functions. A
+    /// count beyond 32 bits stopped the process where the multichannel kernel was created; 0
+    /// and −1 were measured as one channel.
+    @Test func aChannelCountNoSignalHasIsRefused() {
+        let sections = SecondOrderSections(sections: [.init(b0: 0.5, b1: 0, b2: 0, a1: -0.5, a2: 0)])
+        for count in [Int.max, .min, 0, -1] {
+            for accelerated in [true, false] {
+                let deviation = thrownError { _ = try sections.singleVersusDoubleDeviation(accelerated: accelerated, channelCount: count, blockFrames: 512) }
+                #expect(deviation?.invalidParameterName == "channelCount", "the deviation of \(count) channels, accelerated \(accelerated): \(String(describing: deviation))")
+                let precision = thrownError { _ = try sections.recommendedPrecision(accelerated: accelerated, channelCount: count, blockFrames: 512) }
+                #expect(precision?.invalidParameterName == "channelCount", "the precision for \(count) channels, accelerated \(accelerated): \(String(describing: precision))")
+            }
+        }
+        // The counts a signal has are measured: one, two and three channels, on both paths.
+        for count in [1, 2, 3] {
+            for accelerated in [true, false] {
+                #expect(thrownError { _ = try sections.singleVersusDoubleDeviation(accelerated: accelerated, channelCount: count, blockFrames: 512) } == nil)
+            }
+        }
     }
 }

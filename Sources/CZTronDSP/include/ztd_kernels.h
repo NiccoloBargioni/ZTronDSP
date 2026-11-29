@@ -187,7 +187,13 @@ uint32_t ztd_partitioned_spectrum(const ztd_kernel_t *kernel, uint32_t index, fl
    kept in double precision, so the output is the recurrence itself rounded to Float32, with a
    state below ZTD_STATE_FLOOR cleared at the end of each block (RT-6; see "What that means for
    block sizes").
-   `time_step` (dt) is positive. A reset returns to the initial position and velocity. */
+   `time_step` (dt) is positive. A reset returns to the initial position and velocity.
+   Its settling time is that of its slowest pole, by the rule of the biquads
+   (`ztd_biquad_settling`: the frames for it to decay by 100 dB); the poles are the roots of
+   z² − (2 − alpha − beta)·z + (1 − alpha). The position of a tracker with alpha = 1 is the
+   input itself, and the velocity of one with beta = 0 is constant: neither has anything to
+   settle. With beta = 0 the position settles as its one pole 1 − alpha. A tracker that does
+   not decay declares ZTD_BIQUAD_SETTLING_CAP (2^24 frames). */
 ztd_kernel_t ztd_alpha_beta_create(uint32_t channels, float alpha, float beta, float time_step,
                                    float initial_position, float initial_velocity, bool output_velocity);
 

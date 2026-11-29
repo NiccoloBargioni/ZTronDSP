@@ -103,10 +103,10 @@ public struct SystemAnalysis: LTISystem, Hashable, Sendable {
     /// How far the realised cascade in single precision is from the same cascade in double
     /// precision: measured, not estimated. The cascade is run in both precisions on an
     /// impulse and on seeded noise, 4 096 samples each; this is the larger deviation in
-    /// decibels relative to the peak of the output, never below −160 dB, and `.infinity` when
-    /// an output is not a finite number (a cascade whose gain exceeds what single precision
-    /// carries). `nil` for a system that does not run as a stable cascade. Usable on any
-    /// thread.
+    /// decibels relative to the peak of the output, never below −160 dB, and the largest
+    /// finite number, `Double.greatestFiniteMagnitude`, when an output is not a finite number
+    /// (a cascade whose gain exceeds what single precision carries). `nil` for a system that
+    /// does not run as a stable cascade. Usable on any thread.
     public let singleVersusDoubleDeviation: Double?
     /// The precision the system should run in (REAL-3): `.double` when
     /// ``singleVersusDoubleDeviation`` exceeds −100 dB, `.single` otherwise, and for a system
@@ -248,14 +248,14 @@ public struct SystemAnalysis: LTISystem, Hashable, Sendable {
     /// that runs as taps has no recursion, so its gain is 1. The responses are summed as the
     /// kernels produce them, in single-precision samples, for at most 2²² samples per
     /// section: a response that has not died away by then is cut there, and one that leaves
-    /// the range of a single-precision sample makes the figure `.infinity`. Usable on any
-    /// thread.
+    /// the range of a single-precision sample makes the figure the largest finite number,
+    /// `Double.greatestFiniteMagnitude`. Usable on any thread.
     ///
     /// - Returns: `nil` for a system that does not run: an analog one, one that is not
     ///   stable, one that has no real sections.
     public func roundOffNoiseGain(precision: BiquadPrecision = .automatic) -> Double? {
         guard let roundOffPowerGain else { return nil }
-        guard roundOffPowerGain.isFinite else { return .infinity }
+        guard roundOffPowerGain.isFinite else { return .greatestFiniteMagnitude }
         let unit: Double
         switch precision == .automatic ? recommendedPrecision : precision {
         case .double: unit = 0x1.0p-53
@@ -286,29 +286,32 @@ struct AnalysisSubject {
 
 /// A system that knows how to present itself to an analysis. Every `LTISystem` can be
 /// analysed; the representations of this target say more about themselves than the protocol
-/// asks for.
+/// asks for. `checkpoint` is asked between the steps of making the subject: between elements
+/// and between root findings (BL-4).
 protocol AnalysisSubjectProviding {
-    func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject
+    func analysisSubject(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> AnalysisSubject
 }
 
 extension IIRSystem: AnalysisSubjectProviding {
-    func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject {
-        let resolved = try resolved(sampleRate: sampleRate)
+    func analysisSubject(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> AnalysisSubject {
+        let resolved = try resolved(sampleRate: sampleRate, checkpoint: checkpoint)
         let system = resolved.system
         var subject = AnalysisSubject(domain: .digital, zeros: system.zeros, poles: system.poles, gain: system.gain,
                                       zeroConditions: resolved.zeroConditions, poleConditions: resolved.poleConditions)
         // A system whose roots are not closed under conjugation has no real sections: it can
-        // be described, and nothing runs it.
-        subject.cascade = try? secondOrderSections(sampleRate: sampleRate)
+        // be described, and nothing runs it. The cascade pairs what was resolved: no element
+        // is resolved twice.
+        subject.cascade = try? Self.cascade(of: system)
         subject.realization = subject.cascade == nil ? nil : Filter(self)
         return subject
     }
 }
 
 extension FIRSystem: AnalysisSubjectProviding {
-    func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject {
+    func analysisSubject(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> AnalysisSubject {
         let taps = try taps(sampleRate: sampleRate)
-        let roots = try FIRRoots(taps: taps)
+        try checkpoint?.check()
+        let roots = try FIRRoots(taps: taps, checkpoint: checkpoint)
         var subject = AnalysisSubject(domain: .digital, zeros: roots.zeros, poles: roots.poles, gain: taps.first { $0 != 0 } ?? 0,
                                       zeroConditions: roots.zeroConditions.map { Optional($0) })
         subject.taps = taps
@@ -318,7 +321,7 @@ extension FIRSystem: AnalysisSubjectProviding {
 }
 
 extension ZeroPoleGain: AnalysisSubjectProviding {
-    func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject {
+    func analysisSubject(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> AnalysisSubject {
         guard isFinite else {
             throw .invalidParameter(stage: .none, parameter: "system", reason: "the gain and every root of a system must be finite")
         }
@@ -327,28 +330,30 @@ extension ZeroPoleGain: AnalysisSubjectProviding {
         }
         // A digital system is analysed as it runs: as the system of one element.
         let system = self
-        var subject = try IIRSystem { system }.analysisSubject(sampleRate: sampleRate)
+        var subject = try IIRSystem { system }.analysisSubject(sampleRate: sampleRate, checkpoint: checkpoint)
         if subject.cascade == nil { subject.realization = nil }
         return subject
     }
 }
 
 extension SecondOrderSections: AnalysisSubjectProviding {
-    func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject {
+    func analysisSubject(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> AnalysisSubject {
         let system = try zeroPoleGain()
         guard domain == .digital else {
             return AnalysisSubject(domain: domain, zeros: system.zeros, poles: system.poles, gain: system.gain)
         }
         let cascade = self
-        return try IIRSystem { cascade }.analysisSubject(sampleRate: sampleRate)
+        return try IIRSystem { cascade }.analysisSubject(sampleRate: sampleRate, checkpoint: checkpoint)
     }
 }
 
 extension TransferFunction: AnalysisSubjectProviding {
-    func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject {
-        let system = try zeroPoleGain()
+    func analysisSubject(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> AnalysisSubject {
+        // Each polynomial's roots are found once, with a check after each (BL-4).
+        let roots = try conditionedRoots(checkpoint: checkpoint)
+        let system = ZeroPoleGain(zeros: roots.zeros, poles: roots.poles, gain: try gain, domain: domain)
         var subject = AnalysisSubject(domain: domain, zeros: system.zeros, poles: system.poles, gain: system.gain,
-                                      zeroConditions: try zeroConditions.map { Optional($0) }, poleConditions: try poleConditions.map { Optional($0) })
+                                      zeroConditions: roots.zeroConditions.map { Optional($0) }, poleConditions: roots.poleConditions.map { Optional($0) })
         guard domain == .digital else { return subject }
         if system.poles.allSatisfy({ $0 == .zero }) {
             // A denominator that is a power of z alone: the numerator's coefficients are taps,
@@ -382,11 +387,11 @@ extension SystemAnalysis {
         // Step 1: the roots.
         let subject: AnalysisSubject
         if let provider = system as? any AnalysisSubjectProviding {
-            subject = try provider.analysisSubject(sampleRate: sampleRate)
+            subject = try provider.analysisSubject(sampleRate: sampleRate, checkpoint: checkpoint)
         } else {
             // A conformer from outside the package: what the protocol gives.
             let general = ZeroPoleGain(zeros: try system.zeros, poles: try system.poles, gain: try system.gain, domain: system.domain)
-            subject = try general.analysisSubject(sampleRate: sampleRate)
+            subject = try general.analysisSubject(sampleRate: sampleRate, checkpoint: checkpoint)
         }
         try checkpoint?.check()
 

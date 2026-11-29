@@ -13,14 +13,17 @@ extern "C" {
 /* --- Gain cascade ----------------------------------------------------------------------------
    out = (((in · g0) · g1) · …) · g(count−1), every channel alike. It is what one gain stage
    lowers to (count 1) and what adjacent gain stages fuse into (F1): the factors are applied one
-   after another, not multiplied into one, so a fused plan is bit-identical to the unfused one.
+   after another, not multiplied into one, so a fused plan is bit-identical to the unfused one
+   (adjacent gains fuse only when their ramps are the same count of frames).
 
    A changed factor ramps linearly to its target over `ramp_frames` frames, continuous across
    blocks, and lands on the target exactly; 0 jumps (§6.2). Frame by frame the ramp is the closed
    form of the gain kernel (ztd_kernels.h), rounded step by step: the same floats, so one gain
    stage and a gain per channel ramp alike. A factor that rests at 1 is not applied: it changes
    no sample (F4).
-   ZTD_COMMAND_SET_VALUES: `count` floats at `values`, the new factors, in order. */
+   ZTD_COMMAND_SET_VALUES: `count` floats at `values`, the new factors, in order. A factor equal
+   to its current target is left as it is, ramp and all, so that the cascade moves as the
+   separate gains would, each of which is sent only its own change. */
 ztd_kernel_t ztd_gain_cascade_create(uint32_t channels, const float *factors, uint32_t count,
                                      uint32_t ramp_frames, ztd_implementation_t implementation);
 

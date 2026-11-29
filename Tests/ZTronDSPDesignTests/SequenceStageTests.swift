@@ -49,11 +49,17 @@ struct GainStageTests {
     }
 
     @Test func adjacentGainsAreOneKernelAndAUnityGainIsNone() throws {
-        // F1: three gains, one kernel, the factors applied one after another.
+        // F1: three gains with the same ramp, one kernel, the factors applied one after another.
+        let three = try loweredKernels(Pipeline { Gain(.decibels(-3)); Gain(.linear(0.5)); Gain(.decibels(6)) })
+        #expect(three == [.gainCascade(factors: [Float(Amplification.decibels(-3).linear), 0.5, Float(Amplification.decibels(6).linear)], ramp: 0.010)],
+                "three gains of 10 ms, one kernel: \(three)")
+        // Gains fuse only when their ramps are the same count of frames, since one ramp moves every
+        // factor of a cascade (fix cycle 1 of M4b, D3): the gain of 20 ms is a kernel of its own.
         let chain = Pipeline { Gain(.decibels(-3)); Gain(.linear(0.5)); Gain(.decibels(6), ramp: 0.02) }
         let kernels = try loweredKernels(chain)
-        guard kernels.count == 1, case .gainCascade(let factors, let ramp) = kernels[0] else { Issue.record("one gain kernel was due, not \(kernels)"); return }
-        #expect(factors == [Float(Amplification.decibels(-3).linear), 0.5, Float(Amplification.decibels(6).linear)] && ramp == 0.02)
+        #expect(kernels == [.gainCascade(factors: [Float(Amplification.decibels(-3).linear), 0.5], ramp: 0.010),
+                            .gain(factor: Float(Amplification.decibels(6).linear), ramp: 0.02)],
+                "two gains of 10 ms and one of 20 ms, two kernels: \(kernels)")
         // Merged and unmerged give the same samples, bit for bit.
         let apart = Pipeline { Gain(.decibels(-3)); Tap { Gain(.linear(2)) }; Gain(.linear(0.5)); Tap { Gain(.linear(2)) }; Gain(.decibels(6), ramp: 0.02) }
         #expect(try loweredKernels(apart).count == 5)
@@ -70,6 +76,42 @@ struct GainStageTests {
             return
         }
         #expect(perChannel == [1, 0.5])
+    }
+
+    /// F1 through an update (fix cycle 1 of M4b, D3): two gains with the same ramp are one
+    /// cascade, and it moves as the two gains do, bit for bit, through an update of the first
+    /// gain and then of the second while the first still ramps. Two gains whose ramps differ are
+    /// two kernels, and give the same samples as the separate gains through the same updates.
+    @Test func fusedGainsMoveAsTheSeparateGainsThroughAnUpdate() async throws {
+        let sine = TestSignal.sine(frequency: 1_000, sampleRate: 48_000, count: 9_600, amplitude: 0.5)
+        func output(_ script: [Pipeline<Samples, Samples>]) async throws -> (samples: [Float], generation: UInt32) {
+            let rig = StageRig(blockSize: 64)
+            let (session, probe) = try await rig.run(script[0])
+            var fed = 256
+            rig.feed(Array(sine[..<fed]))
+            for next in script.dropFirst() {
+                try await session.update(next)
+                rig.feed(Array(sine[fed ..< (fed + 64)]))
+                fed += 64
+            }
+            rig.feed(Array(sine[fed...]))
+            await rig.drain()
+            let generation = session.core.generation
+            session.detach()
+            return (probe.samples, generation)
+        }
+        let values: [(Amplification, Amplification)] = [(.decibels(-3), .linear(0.5)), (.decibels(-9), .linear(0.5)), (.decibels(-9), .linear(1.5))]
+        for second in [0.010, 0.05] {
+            let fused = values.map { a, b in Pipeline { Gain(a); Gain(b, ramp: second) } }
+            let apart = values.map { a, b in Pipeline { Gain(a); Tap { Gain(.linear(2)) }; Gain(b, ramp: second) } }
+            let kernels = try loweredKernels(fused[0])
+            #expect(kernels.count == (second == 0.010 ? 1 : 2), "a second ramp of \(second) s: \(kernels)")
+            let together = try await output(fused), separate = try await output(apart)
+            #expect(together.generation == 1 && separate.generation == 1, "a second ramp of \(second) s: every update was one of values")
+            let differing = zip(together.samples, separate.samples).filter { $0 != $1 }.count
+            #expect(together.samples.count == sine.count && together.samples == separate.samples,
+                    "a second ramp of \(second) s: fused and unfused, bit for bit; \(differing) samples differ")
+        }
     }
 
     @Test func theAmountIsTheContinuousValueInDecibels() throws {
@@ -289,6 +331,110 @@ struct SmoothingStageTests {
         #expect(try outputEnvironment(Pipeline { AlphaBeta(alpha: 0.5, beta: 0.1) }).latency == 0)
     }
 
+    /// ACT-7, SWAP-2: a tracker has memory, so a plan runs it unheard for its settling time
+    /// before it is heard, when it is exchanged in and when it is switched on again (fix cycle 1
+    /// of M4b, D2). On a constant the output then stays on the constant.
+    @Test func aTrackerExchangedInOrRestoredHasSettled() async throws {
+        let constant = TestSignal.constant(0.5, count: 48_000 * 3)
+        // An exchange: from a low-pass, which passes the constant, to a slow tracker.
+        let rig = StageRig(blockSize: 64)
+        let (session, probe) = try await rig.run(Pipeline { LowPass(.butterworth, cutoff: .hertz(1_000), order: 2) })
+        rig.feed(Array(constant[..<48_000]))
+        try await session.update(Pipeline { AlphaBeta(alpha: 0.002, beta: 0.000002) })
+        rig.feed(Array(constant[48_000...]))
+        #expect(session.core.generation == 2 && session.core.runner.installedGeneration == 2, "the tracker was exchanged in")
+        let exchanged = probe.samples[48_000...].map { abs(Double($0) - 0.5) }.max() ?? 1
+        Measurements.shared.record("WP-434 tracker exchanged in on a constant 0.5: largest distance from it, absolute", exchanged, bound: 1e-4)
+        #expect(exchanged <= 1e-4, "from the exchange on the output stays within 1e-4 of 0.5: \(exchanged)")
+        session.detach()
+
+        // A restore: the tracker switched off, then on again.
+        let switchRig = StageRig(blockSize: 64)
+        let on = StateBox(true)
+        let (switched, switchedProbe) = try await switchRig.run(Pipeline { AlphaBeta(alpha: 0.002, beta: 0.000002, isActive: on.binding) })
+        switchRig.feed(Array(constant[..<48_000]))
+        on.value = false
+        await switched.syncBindings()
+        switchRig.feed(Array(constant[48_000 ..< 72_000]))
+        on.value = true
+        await switched.syncBindings()
+        switchRig.feed(Array(constant[72_000...]))
+        let restored = switchedProbe.samples[72_000...].map { abs(Double($0) - 0.5) }.max() ?? 1
+        Measurements.shared.record("WP-434 tracker switched on again on a constant 0.5: largest distance from it, absolute", restored, bound: 1e-4)
+        #expect(restored <= 1e-4, "from the switch on the output stays within 1e-4 of 0.5: \(restored)")
+        #expect(switched.core.generation == 1, "switching compiles nothing")
+        switched.detach()
+    }
+
+    /// ACT-7: switched on again, a tracker runs unheard for its settling time and is faded in
+    /// once it follows the signal as one never switched does (fix cycle 1 of M4b, D2).
+    @Test func aTrackerSwitchedOnAgainFollowsOneNeverSwitched() async throws {
+        let step = 1.0 / 48_000
+        for frequency in [1.0, 1_000] {
+            let sine = TestSignal.sine(frequency: frequency, sampleRate: 48_000, count: 48_000 * 2, amplitude: 0.5)
+            let rig = StageRig(blockSize: 64)
+            let on = StateBox(true)
+            let (session, probe) = try await rig.run(Pipeline { AlphaBeta(alpha: 0.02, beta: 0.0002, isActive: on.binding) })
+            rig.feed(Array(sine[..<24_000]))
+            on.value = false
+            await session.syncBindings()
+            rig.feed(Array(sine[24_000 ..< 48_000]))
+            on.value = true
+            await session.syncBindings()
+            rig.feed(Array(sine[48_000...]))
+            let output = probe.samples
+            #expect(output.count == sine.count)
+            // Where the fade in begins: the first sample after the switch that is not the input.
+            let fade = try #require((48_000 ..< output.count).first { output[$0] != sine[$0] }, "\(frequency) Hz: the tracker was faded in")
+            let never = try DSP.alphaBeta(sine, alpha: 0.02, beta: 0.0002, timeStep: step)
+            let from = fade + 480 + 64
+            let worst = zip(output[from...], never[from...]).map { abs(Double($0) - Double($1)) }.max() ?? 1
+            Measurements.shared.record("WP-434 tracker switched on again against one never switched, absolute", worst, bound: 1e-6)
+            #expect(worst <= 1e-6, "\(frequency) Hz: from \(from) on, \(worst) from the tracker that was never switched")
+            #expect(fade >= 48_000 + 1_140, "\(frequency) Hz: it was run unheard for its settling time first, 1 140 frames: the fade began at \(fade)")
+            session.detach()
+        }
+    }
+
+    /// ACT-7, NUM-1: a tracker is stable for 0 < alpha < 2 and 0 ≤ beta < 4 − 2·alpha; what is
+    /// outside, and what is not finite in single precision, is refused, under the name of the
+    /// value, by the stage when the plan is compiled and by its offline twin (fix cycle 1 of
+    /// M4b, D2).
+    @Test func anUnstableOrNonFiniteTrackerIsRefused() throws {
+        func inPlan(_ alpha: Double, _ beta: Double, position: Double = 0, velocity: Double = 0) -> DSPError? {
+            thrownError {
+                _ = try Pipeline { Gain(.unity); AlphaBeta(alpha: alpha, beta: beta, initialPosition: position, initialVelocity: velocity) }
+                    .process(Array(noise[..<64]), format: format)
+            }
+        }
+        func offline(_ alpha: Double, _ beta: Double, position: Double = 0, velocity: Double = 0) -> DSPError? {
+            thrownError {
+                _ = try DSP.alphaBeta(Array(noise[..<64]), alpha: alpha, beta: beta, timeStep: 1.0 / 48_000, initialPosition: position, initialVelocity: velocity)
+            }
+        }
+        for alpha in [0.0, -0.1, 2, 2.5] {
+            let refused = inPlan(alpha, 0.01)
+            #expect(refused?.invalidParameterName == "alpha" && refused?.stage?.description == "AlphaBeta[1]", "alpha \(alpha): \(String(describing: refused))")
+            #expect(offline(alpha, 0.01)?.invalidParameterName == "alpha", "alpha \(alpha), offline")
+        }
+        for beta in [-1e-9, 3, 3.5] {
+            let refused = inPlan(0.5, beta)
+            #expect(refused?.invalidParameterName == "beta" && refused?.stage?.description == "AlphaBeta[1]", "beta \(beta) at alpha 0.5: \(String(describing: refused))")
+            #expect(offline(0.5, beta)?.invalidParameterName == "beta", "beta \(beta) at alpha 0.5, offline")
+        }
+        for value in [Double.nan, .infinity, -.infinity, 1e39] {
+            #expect(inPlan(value, 0.1)?.invalidParameterName == "alpha" && offline(value, 0.1)?.invalidParameterName == "alpha", "alpha \(value)")
+            #expect(inPlan(0.5, value)?.invalidParameterName == "beta" && offline(0.5, value)?.invalidParameterName == "beta", "beta \(value)")
+            #expect(inPlan(0.5, 0.1, position: value)?.invalidParameterName == "initialPosition"
+                    && offline(0.5, 0.1, position: value)?.invalidParameterName == "initialPosition", "initial position \(value)")
+            #expect(inPlan(0.5, 0.1, velocity: value)?.invalidParameterName == "initialVelocity"
+                    && offline(0.5, 0.1, velocity: value)?.invalidParameterName == "initialVelocity", "initial velocity \(value)")
+        }
+        for (alpha, beta) in [(1.0, 0.0), (0.5, 0), (1.9, 0.19)] {
+            #expect(inPlan(alpha, beta) == nil && offline(alpha, beta) == nil, "(\(alpha), \(beta)) is a stable tracker")
+        }
+    }
+
     @Test func aThousandBlocksOfTheSmoothersAllocateNothing() async throws {
         let block = Array(noise[..<512])
         let on = StateBox(true)
@@ -367,6 +513,66 @@ struct RateStageTests {
         #expect(-20 * log10(deepStop) >= 100 && deep.count > plain.count)
         guard case .decimator(_, let taps, _)? = try loweredKernels(Pipeline { Decimate(by: 4, rejection: .decibels(100), passband: 0.9) }).first else { Issue.record("a decimator was due"); return }
         #expect(taps == deep.map { Float($0) })
+    }
+
+    /// REAL-5 at both rates, a pin (fix cycle 1 of M4b, D1): whatever the rejection, the filter
+    /// of a rate change has an odd length K with K − 1 a multiple of 2·factor, so its delay,
+    /// (K − 1) / 2 samples at the higher rate, is a whole number of samples at both rates and
+    /// leaves no half sample to add. The environments behind the stages state it exactly: the
+    /// decimator (K − 1) / 2 samples at its input rate, the interpolator (K − 1) / 2 at its
+    /// output rate, which is (K − 1) / (2·factor) at its input rate.
+    @Test func theFilterOfARateChangeHasAWholeDelayAtBothRates() throws {
+        for factor in [2, 3, 8] {
+            for rejection in [10.0, 80, 200] {
+                let taps = try DSP.rateChangeTaps(by: factor, rejection: .decibels(rejection))
+                let name = "by \(factor), \(rejection) dB: \(taps.count) taps"
+                #expect(taps.count % 2 == 1 && (taps.count - 1) % (2 * factor) == 0, "\(name)")
+                let down = try outputEnvironment(Pipeline { Decimate(by: factor, rejection: .decibels(rejection)) }).latency
+                #expect(down == Double((taps.count - 1) / 2) / 48_000, "\(name): Decimate, \(down * 48_000) input samples")
+                let up = try outputEnvironment(Pipeline { Interpolate(by: factor, rejection: .decibels(rejection)) }).latency
+                #expect(up == Double((taps.count - 1) / (2 * factor)) / 48_000, "\(name): Interpolate, \(up * 48_000) input samples")
+            }
+        }
+    }
+
+    /// BL-2 (fix cycle 1 of M4b, D7.5): a rejection that no length of the filter reaches is
+    /// refused as `rejection`, the argument it was given as, with advice about the request and
+    /// none about a window, which no rate changer takes. At the largest factor the length cap
+    /// comes first.
+    @Test func aRejectionNoLengthReachesIsRefusedAsTheRejection() {
+        let beyond = Amplification.decibels(1_000)
+        let noise = Array(self.noise[..<512])
+        for factor in [2, 8] {
+            let entries: [(String, () throws -> Void)] = [
+                ("DSP.rateChangeTaps", { _ = try DSP.rateChangeTaps(by: factor, rejection: beyond) }),
+                ("DSP.decimate", { _ = try DSP.decimate(noise, by: factor, rejection: beyond) }),
+                ("DSP.interpolate", { _ = try DSP.interpolate(noise, by: factor, rejection: beyond) }),
+                ("Decimate", { _ = try loweredKernels(Pipeline { Decimate(by: factor, rejection: beyond) }) }),
+                ("Interpolate", { _ = try loweredKernels(Pipeline { Interpolate(by: factor, rejection: beyond) }) }),
+            ]
+            for (name, body) in entries {
+                let error = thrownError(body)
+                #expect(error?.invalidParameterName == "rejection", "\(name) by \(factor): \(String(describing: error))")
+                #expect(error?.invalidParameterReason.map { !$0.contains("window") } == true, "\(name) by \(factor): \(String(describing: error))")
+            }
+        }
+        let capped = thrownError { _ = try DSP.rateChangeTaps(by: DSP.maximumRateChangeFactor, rejection: beyond) }
+        #expect(capped?.isUnsupportedConfiguration == true, "\(String(describing: capped))")
+    }
+
+    /// BL-2, a pin: from 10 to 200 dB a rejection is designed and met, at the factors 2, 3
+    /// and 8: the measured stop band, from the new Nyquist frequency up, is at least the
+    /// rejection asked.
+    @Test func everyRejectionFromTenToTwoHundredDecibelsIsMet() throws {
+        for factor in [2, 3, 8] {
+            for rejection in [10.0, 200] {
+                let taps = try DSP.rateChangeTaps(by: factor, rejection: .decibels(rejection))
+                let stop = TapMeasure.extremes(taps, from: 24_000 / Double(factor), to: 24_000, sampleRate: 48_000, grid: TapMeasure.magnitudes(taps)).greatest
+                let reached = -20 * log10(stop)
+                Measurements.shared.record("BL-2 rate change: stop band short of the rejection asked, 10 and 200 dB at the factors 2, 3, 8, dB (negative: surplus)", rejection - reached, bound: 0)
+                #expect(reached >= rejection, "by \(factor), \(rejection) dB asked: \(reached) dB reached with \(taps.count) taps")
+            }
+        }
     }
 
     @Test func downstreamOfADecimatorTheRateIsTheReducedOne() throws {

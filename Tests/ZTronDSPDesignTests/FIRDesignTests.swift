@@ -486,13 +486,13 @@ struct LeastSquaresFIRTests {
         // The taps of this fit are not determined to 1e-9: four singular values of its normal
         // equations stand above the rounding unit, the fourth at 2e-12 of the first, and the
         // oracle's own fall-back resolves that direction differently. What is determined is the
-        // fit, and that is what the fall-back is held to: its error over the bands, and its
-        // response there.
+        // fit, and that is what the fall-back is held to (CR-038 item 1): its error over the
+        // bands within 1e-9 of the oracle's, relative, and its response there within 1e-7.
         let oracle = try golden.real("taps")
         let own = LeastSquaresFIR.weightedError(of: fit.taps, bands: bands)
         let reference = LeastSquaresFIR.weightedError(of: oracle, bands: bands)
-        Measurements.shared.record("WP-425 ill-conditioned fit: weighted squared error over the oracle's, minus 1", abs(own / reference - 1), bound: 1e-6)
-        #expect(abs(own / reference - 1) <= 1e-6, "ours \(own), the oracle's \(reference)")
+        Measurements.shared.record("WP-425 ill-conditioned fit: weighted squared error over the oracle's, minus 1", abs(own / reference - 1), bound: 1e-9)
+        #expect(abs(own / reference - 1) <= 1e-9, "ours \(own), the oracle's \(reference)")
         var worst = 0.0
         for band in bands {
             for step in 0 ... 200 {
@@ -504,10 +504,75 @@ struct LeastSquaresFIRTests {
         #expect(worst <= 1e-7)
         let largest = oracle.map { abs($0) }.max() ?? 1
         // The fourth singular value stands at 2e-12 of the first, so the direction it belongs to
-        // is resolved to the rounding unit over that: one part in ten thousand.
+        // is resolved to the rounding unit over that: one part in ten thousand, the bound CR-038
+        // item 1 states for the taps of such a fit, which the fit does not determine.
         Measurements.shared.record("WP-425 ill-conditioned fit: taps against the oracle's, relative to the largest tap (not determined to 1e-9)",
                                    (zip(fit.taps, oracle).map { abs($0 - $1) }.max() ?? 0) / largest, bound: 1e-4)
         expectClose(fit.taps, oracle, .relativeToMaximum(1e-4))
+    }
+
+    /// A pin (fix cycle 1 of M4b, D5; CR-038 item 1): what the ill-conditioned fixture
+    /// determines. Its normal equations are solved as `design` solves them, and then again
+    /// with one ulp more in one entry, for each of the 51 entries of the first column. Where
+    /// the rank the fall-back takes stays that of the system as it is, the taps move by more
+    /// than 10⁻⁷ of the largest tap, so they are not determined to 10⁻⁹, and the response over
+    /// the bands moves by less than 10⁻⁶ and the weighted error by less than 10⁻⁹ relative:
+    /// the fit is determined. On the machine of fix cycle 1, 4 of the 51 change the rank, from
+    /// 4 to 5: the fifth singular value lies next to the threshold of `dgelsd`'s rank decision
+    /// (1.097·10⁻¹⁶ of the first against 1.11·10⁻¹⁶, emulated), and one ulp lifts it over.
+    /// Every perturbation's rank and movements are recorded, and the count of those that
+    /// change the rank is held. No line is claimed.
+    @Test func anUlpOfTheNormalEquationsMovesTheTapsAndNotTheFit() throws {
+        let golden = try Golden.firDesign.get().require("firls-gap-ill-conditioned")
+        let bands = try bands(of: golden)
+        let length = try golden.integer("length")
+        let fit = try LeastSquaresFIR.design(length: length, bands: bands)
+        let equations = LeastSquaresFIR.normalEquations(length: length, bands: bands)
+        let order = equations.order
+        let base = try LAPACK.leastSquaresBySVD(equations.matrix, rows: order, columns: order, rightHandSide: equations.rightHandSide)
+        let baseTaps = LeastSquaresFIR.taps(fromCosineSeries: base.solution, length: length)
+        #expect(order == 51 && fit.usedFallback && baseTaps == fit.taps, "the equations and the solve of `design`: the same taps, bit for bit")
+        /// The zero-phase response on 201 points of each band.
+        func response(_ taps: [Double]) -> [Double] {
+            bands.flatMap { band in
+                (0 ... 200).map { step in
+                    FIRMath.zeroPhaseAmplitude(of: taps, at: .pi * (band.lower + (band.upper - band.lower) * Double(step) / 200))
+                }
+            }
+        }
+        let baseResponse = response(baseTaps)
+        let baseError = LeastSquaresFIR.weightedError(of: baseTaps, bands: bands)
+        let largest = baseTaps.map { abs($0) }.max() ?? 1
+        var taps: [Double] = [], responses: [Double] = [], errors: [Double] = []
+        var changed: [Int] = []
+        for row in 0 ..< order {
+            var matrix = equations.matrix
+            matrix[row] = matrix[row].nextUp            // column 0 is the first `order` values
+            let moved = try LAPACK.leastSquaresBySVD(matrix, rows: order, columns: order, rightHandSide: equations.rightHandSide)
+            let movedTaps = LeastSquaresFIR.taps(fromCosineSeries: moved.solution, length: length)
+            let tap = (zip(movedTaps, baseTaps).map { abs($0 - $1) }.max() ?? 0) / largest
+            let shape = zip(response(movedTaps), baseResponse).map { abs($0 - $1) }.max() ?? 0
+            let error = abs(LeastSquaresFIR.weightedError(of: movedTaps, bands: bands) / baseError - 1)
+            // Every perturbation, with its rank and its movements (CR-038 item 1, Evidence).
+            Measurements.shared.record(String(format: "WP-425 ill-conditioned fit, one ulp at row %02d of column 0: rank %d, response moved %.3e, weighted error moved %.3e relative; taps moved, relative to the largest tap",
+                                              row, moved.rank, shape, error), tap, bound: .infinity)
+            if moved.rank == base.rank {
+                taps.append(tap)
+                responses.append(shape)
+                errors.append(error)
+            } else {
+                changed.append(row)
+            }
+        }
+        #expect(base.rank == 4 && changed.count == 4, "the fall-back takes rank \(base.rank); \(changed.count) perturbations change it, those of the rows \(changed)")
+        let tapMovement = taps.max() ?? 0, responseMovement = responses.max() ?? 0, errorMovement = errors.max() ?? 0
+        Measurements.shared.record("WP-425 ill-conditioned fit, one ulp of the normal equations at the base rank: taps moved, relative to the largest tap (more than 1e-7)",
+                                   tapMovement, bound: .infinity)
+        Measurements.shared.record("WP-425 ill-conditioned fit, one ulp of the normal equations at the base rank: response over the bands moved, absolute", responseMovement, bound: 1e-6)
+        Measurements.shared.record("WP-425 ill-conditioned fit, one ulp of the normal equations at the base rank: weighted error moved, relative", errorMovement, bound: 1e-9)
+        #expect(taps.count == order - changed.count && tapMovement > 1e-7, "the taps are not determined: they moved by \(tapMovement) of the largest")
+        #expect(responses.allSatisfy { $0 < 1e-6 }, "the response is: it moved by \(responseMovement)")
+        #expect(errors.allSatisfy { $0 < 1e-9 }, "and the weighted error is: it moved by \(errorMovement) relative")
     }
 
     /// The stress test of the stability note (NUMS-2). The bands are taken from the stress
@@ -603,6 +668,63 @@ struct LeastSquaresFIRTests {
         #expect(fit([.init(lower: 0, upper: 1, lowerGain: 1, upperGain: 1, weight: 0)])?.invalidParameterName == "weights")
         // A single tap fits the mean of its target.
         expectClose(try LeastSquaresFIR.design(length: 1, bands: [.init(lower: 0, upper: 1, lowerGain: 0.5, upperGain: 0.5, weight: 1)]).taps, [0.5], .absolute(1e-15))
+    }
+
+    /// GA-1 (fix cycle 1 of M4b, D5): every value that makes no fit is refused by a typed error
+    /// that names it, through the element and through the design. A pin: every case was refused
+    /// before, by the checks named; no line is claimed.
+    @Test func everyValueThatMakesNoFitIsATypedErrorNamingIt() throws {
+        let rate = 48_000.0
+        let edges: [Frequency] = [.hertz(0), .hertz(4_000), .hertz(6_000), .hertz(24_000)]
+        func element(length: Int = 31, bands: [Frequency]? = nil, desired: [Double] = [1, 1, 0, 0], weights: [Double] = [],
+                     sampleRate: Double = rate) -> String? {
+            thrownError { _ = try LeastSquares(length: length, bands: bands ?? edges, desired: desired, weights: weights).taps(sampleRate: sampleRate) }?
+                .invalidParameterName
+        }
+        func design(_ response: FilterResponse = .lowPass(cutoff: 4_000), length: Int = 31, transition: Double? = 1_000, weight: Double = 1) -> String? {
+            thrownError { _ = try FIRDesign(.leastSquares(stopbandWeight: weight), response, length: length, transition: transition, sampleRate: rate) }?
+                .invalidParameterName
+        }
+        #expect(element() == nil && design() == nil, "the values the cases start from make a fit")
+        for value in [Double.nan, .infinity, -.infinity, 0, -1] {
+            #expect(element(sampleRate: value) == "sampleRate", "a sample rate of \(value)")
+        }
+        for value in [Double.nan, .infinity, -.infinity, -1] {
+            #expect(element(bands: [.hertz(0), .hertz(value), .hertz(6_000), .hertz(24_000)]) == "frequency", "a band edge of \(value) Hz")
+        }
+        #expect(element(bands: [.hertz(0), .hertz(4_000), .hertz(6_000), .hertz(30_000)]) == "bands", "an edge above the Nyquist frequency")
+        #expect(element(bands: [.hertz(0), .hertz(6_000), .hertz(4_000), .hertz(24_000)]) == "bands", "edges out of order")
+        #expect(element(bands: [.hertz(0), .hertz(4_000), .hertz(6_000), .hertz(6_000)]) == "bands", "a band of no width")
+        #expect(element(bands: [.hertz(0), .hertz(4_000), .hertz(6_000)], desired: [1, 1, 0]) == "bands", "an odd count of edges")
+        for value in [Double.nan, .infinity, -.infinity] {
+            #expect(element(desired: [1, value, 0, 0]) == "desired", "a wanted gain of \(value)")
+            #expect(element(weights: [1, value]) == "weights", "a weight of \(value)")
+            #expect(design(weight: value) == "stopbandWeight", "a stop-band weight of \(value)")
+            #expect(design(transition: value) == "transition", "a transition band of \(value) Hz")
+            #expect(design(.lowPass(cutoff: value)) == "cutoff", "a cut-off of \(value) Hz")
+        }
+        #expect(element(desired: [1, 1, 0]) == "desired", "a wanted gain too few")
+        #expect(element(weights: [1, -1]) == "weights", "a negative weight")
+        #expect(element(weights: [0, 0]) == "weights", "no weight above zero")
+        #expect(element(weights: [1]) == "weights", "a weight too few")
+        for length in [0, -1, 100, 4_097, Int.max, Int.min] {
+            #expect(element(length: length) == "length" && design(length: length) == "length", "\(length) taps")
+        }
+        for weight in [-1.0, 0] {
+            #expect(design(weight: weight) == "stopbandWeight", "a stop-band weight of \(weight)")
+        }
+        for transition in [nil, 0, -1] as [Double?] {
+            #expect(design(transition: transition) == "transition", "a transition band of \(String(describing: transition)) Hz")
+        }
+        for cutoff in [0, -1, rate / 2] {
+            #expect(design(.lowPass(cutoff: cutoff)) == "cutoff", "a cut-off of \(cutoff) Hz")
+        }
+        // A finite edge too close to 0 Hz to be a band edge is refused by a name, or makes a fit
+        // whose taps are all finite.
+        ExtremeInputTests.expectRefusedOrFinite("a band edge of 5e-324 Hz", .leastNonzeroMagnitude, parameter: "bands") { () throws(DSPError) -> [Double] in
+            try LeastSquares(length: 31, bands: [.hertz(0), .hertz(.leastNonzeroMagnitude), .hertz(6_000), .hertz(24_000)], desired: [1, 1, 0, 0])
+                .taps(sampleRate: rate)
+        }
     }
 
     @Test func theSolvesRejectStorageOfTheWrongSize() throws {

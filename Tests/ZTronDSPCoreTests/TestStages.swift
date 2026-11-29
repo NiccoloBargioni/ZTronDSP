@@ -10,24 +10,27 @@ import ZTronDSPCore
 /// A gain: a sequence stage that lowers to the stock gain spec.
 struct TestGain: SequenceStage {
     let factor: Float
+    /// The ramp of a change, in seconds: 10 ms, as the stock gain stage's.
+    let ramp: TimeInterval
     var activation: StageActivation = .active
 
-    init(_ factor: Float, isActive: some ActivationSource = .active) {
+    init(_ factor: Float, ramp: TimeInterval = 0.010, isActive: some ActivationSource = .active) {
         self.factor = factor
+        self.ramp = ramp
         self.activation = isActive.stageActivation
     }
 
     var parameters: [Double] { [Double(factor)] }
     func replacingParameters(_ values: ArraySlice<Double>) -> TestGain {
         guard let value = values.first, value != Double(factor) else { return self }
-        var copy = TestGain(Float(value))
+        var copy = TestGain(Float(value), ramp: ramp)
         copy.activation = activation
         return copy
     }
 
     func lower(_ context: inout LoweringContext) throws(DSPError) {
         guard factor.isFinite else { throw context.invalid("factor", "a gain must be finite, not \(factor)") }
-        context.emit(.gain(factor: factor, ramp: 0.010))
+        context.emit(.gain(factor: factor, ramp: ramp))
     }
 }
 
@@ -63,6 +66,37 @@ struct TestFIR: SequenceStage {
 
     func lower(_ context: inout LoweringContext) throws(DSPError) {
         context.emit(.fir(taps: taps, latency: (taps.count - 1) / 2))
+    }
+}
+
+/// A symmetric FIR of `count` taps, the triangle `1 + min(n, count − 1 − n)` scaled to a sum
+/// near 1/4. Its kernel counts the whole frames of its delay, ⌊(count − 1) / 2⌋; for an even
+/// count the stage adds the half frame to the environment, as a linear-phase filter of the
+/// design target does (REAL-5).
+struct TestLinearPhase: SequenceStage {
+    let count: Int
+    var activation: StageActivation = .active
+
+    init(count: Int, isActive: some ActivationSource = .active) {
+        self.count = count
+        self.activation = isActive.stageActivation
+    }
+
+    func lower(_ context: inout LoweringContext) throws(DSPError) {
+        let count = count
+        let taps = (0 ..< count).map { Float(1 + min($0, count - 1 - $0)) / Float(count * count) }
+        context.emit(.fir(taps: taps, latency: (count - 1) / 2))
+        if count % 2 == 0 { try context.addLatency(0.5 / context.environment.sampleRate) }
+    }
+}
+
+/// A stage that only adds a time to the environment (`LoweringContext.addLatency(_:)`).
+struct TestAddedLatency: SequenceStage {
+    let seconds: TimeInterval
+    var activation: StageActivation = .active
+
+    func lower(_ context: inout LoweringContext) throws(DSPError) {
+        try context.addLatency(seconds)
     }
 }
 

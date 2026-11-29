@@ -45,8 +45,8 @@ public enum ConvolutionStrategy: Hashable, Sendable, CaseIterable {
 /// (REAL-5); a kernel that is a linear-phase filter delays the signal by `(K − 1) / 2`
 /// samples like any such filter, and `Filter(FIRSystem { … })` is the stage that says so.
 ///
-/// - `.automatic`, the default: the plan runs the kernel directly up to the crossover length
-///   of the engine's table and as a partitioned convolution from it on (REAL-4), whose
+/// - `.automatic`, the default: the plan runs the kernel directly below the crossover length
+///   of the engine's table, and as a partitioned convolution from it on (REAL-4), whose
 ///   partition is the largest power of two the block holds, so that no latency is added.
 ///   Adjacent direct kernels are fused into one (F3).
 /// - `.direct` and `.partitioned` name the kernel whatever the length; `.fft` on a stream is

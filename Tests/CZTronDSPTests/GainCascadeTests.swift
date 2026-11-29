@@ -14,10 +14,10 @@ struct GainCascadeTests {
         return plan
     }
 
-    private func send(_ factors: [Float], to plan: OpaquePointer) {
+    private func send(_ factors: [Float], to plan: OpaquePointer, kernel: UInt32 = 0) {
         factors.withUnsafeBufferPointer { values in
             var command = ztd_command_t()
-            command.target = 0
+            command.target = kernel
             command.kind = UInt32(ZTD_COMMAND_SET_VALUES)
             command.count = UInt32(values.count)
             command.values = UnsafeRawPointer(values.baseAddress)
@@ -120,6 +120,42 @@ struct GainCascadeTests {
                 #expect(Array(fromTheCascade[480...]) == signal[480...].map { $0 * goal }, "and then the goal, exactly")
             }
         }
+    }
+
+    /// F1 through a command (fix cycle 1 of M4b, D3): a factor that a command leaves as it is
+    /// keeps its ramp, as the separate gain keeps its own, which is sent nothing. So a cascade of
+    /// two factors moves as two cascades of one factor in series, bit for bit, in both
+    /// implementations: its first factor is commanded, and 40 frames into that ramp the pair is
+    /// sent its first factor again with a new second one.
+    @Test func aFactorACommandLeavesAsItIsKeepsItsRamp() throws {
+        let signal = TestSignal.whiteNoise(count: 64 * 6, seed: 9_005)
+        for implementation in [ZTD_IMPLEMENTATION_NATIVE, ZTD_IMPLEMENTATION_ACCELERATE] {
+            let buffers = MonoBuffers(capacity: 64)
+            let pair = try plan([0.5, 2], ramp: 96, implementation)
+            defer { ztd_plan_destroy(pair) }
+            let singles = try #require(ztd_plan_create(2, 1, 64))
+            defer { ztd_plan_destroy(singles) }
+            #expect(ztd_plan_append(singles, ztd_gain_cascade_create(1, [0.5], 1, 96, implementation), true) == 0)
+            #expect(ztd_plan_append(singles, ztd_gain_cascade_create(1, [2], 1, 96, implementation), true) == 1)
+            send([0.25, 2], to: pair)
+            send([0.25], to: singles)
+            let fromThePair = buffers.run(pair, signal, blocks: [40, 64]) { position in
+                if position == 40 { send([0.25, 1.5], to: pair) }
+            }
+            let fromTheSingles = buffers.run(singles, signal, blocks: [40, 64]) { position in
+                if position == 40 { send([1.5], to: singles, kernel: 1) }
+            }
+            let differing = zip(fromThePair, fromTheSingles).filter { $0 != $1 }.count
+            #expect(fromThePair.count == signal.count && fromThePair == fromTheSingles,
+                    "\(implementation): the pair and the two singles, bit for bit; \(differing) frames differ")
+        }
+    }
+
+    /// GB-5, a pin: the cascade has no latency and nothing to settle, and it takes commands, as
+    /// the gain kernel (`GainKernelTests`).
+    @Test func theCascadeStatesNoLatencyAndNoSettlingTime() {
+        let rig = KernelRig(ztd_gain_cascade_create(1, [0.5, 2], 2, 480, ZTD_IMPLEMENTATION_NATIVE), channels: 1)
+        #expect(!rig.isNull && rig.latency == 0 && rig.settling == 0 && rig.hasCommand)
     }
 
     /// ztd_engine.h: a cascade needs channels, and factors for the count it names. A command

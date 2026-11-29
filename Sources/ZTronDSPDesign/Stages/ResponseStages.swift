@@ -34,7 +34,10 @@ import ZTronDSPCore
 /// design runs as second-order sections with its gain spread over them, in the precision of
 /// the environment's `biquadPrecision`, which by default is chosen by measurement (REAL-1,
 /// REAL-3); it adds no latency. An FIR design runs directly or as a partitioned convolution
-/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples (REAL-5).
+/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples, a half sample more
+/// than a whole number for an even `K` (REAL-5). Switched by a bound activation, its
+/// unprocessed path is a delay line of the whole samples, `⌊(K − 1) / 2⌋` (ACT-8; CR-038
+/// item 2).
 ///
 /// **Animation.** The frequencies are the stage's continuous values (ANI-2). A filter given
 /// by an order or a length keeps its topology while they move, so a cutoff can glide; a
@@ -242,7 +245,10 @@ public struct LowPass: SequenceStage, IIRSystemElement, FIRSystemElement {
 /// design runs as second-order sections with its gain spread over them, in the precision of
 /// the environment's `biquadPrecision`, which by default is chosen by measurement (REAL-1,
 /// REAL-3); it adds no latency. An FIR design runs directly or as a partitioned convolution
-/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples (REAL-5).
+/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples, a half sample more
+/// than a whole number for an even `K` (REAL-5). Switched by a bound activation, its
+/// unprocessed path is a delay line of the whole samples, `⌊(K − 1) / 2⌋` (ACT-8; CR-038
+/// item 2).
 ///
 /// **Animation.** The frequencies are the stage's continuous values (ANI-2). A filter given
 /// by an order or a length keeps its topology while they move, so a cutoff can glide; a
@@ -449,7 +455,10 @@ public struct HighPass: SequenceStage, IIRSystemElement, FIRSystemElement {
 /// design runs as second-order sections with its gain spread over them, in the precision of
 /// the environment's `biquadPrecision`, which by default is chosen by measurement (REAL-1,
 /// REAL-3); it adds no latency. An FIR design runs directly or as a partitioned convolution
-/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples (REAL-5).
+/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples, a half sample more
+/// than a whole number for an even `K` (REAL-5). Switched by a bound activation, its
+/// unprocessed path is a delay line of the whole samples, `⌊(K − 1) / 2⌋` (ACT-8; CR-038
+/// item 2).
 ///
 /// **Animation.** The frequencies are the stage's continuous values (ANI-2). A filter given
 /// by an order or a length keeps its topology while they move; a filter given by a tolerance
@@ -667,7 +676,10 @@ public struct BandPass: SequenceStage, IIRSystemElement, FIRSystemElement {
 /// design runs as second-order sections with its gain spread over them, in the precision of
 /// the environment's `biquadPrecision`, which by default is chosen by measurement (REAL-1,
 /// REAL-3); it adds no latency. An FIR design runs directly or as a partitioned convolution
-/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples (REAL-5).
+/// by its length (REAL-4) and reports a latency of `(K − 1) / 2` samples, a half sample more
+/// than a whole number for an even `K` (REAL-5). Switched by a bound activation, its
+/// unprocessed path is a delay line of the whole samples, `⌊(K − 1) / 2⌋` (ACT-8; CR-038
+/// item 2).
 ///
 /// **Animation.** The frequencies are the stage's continuous values (ANI-2). A filter given
 /// by an order or a length keeps its topology while they move; a filter given by a tolerance

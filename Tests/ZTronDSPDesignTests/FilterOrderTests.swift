@@ -124,9 +124,37 @@ struct FilterOrderTests {
         }
     }
 
+    /// The edge of a low-pass or high-pass scheme on the analog axis of the textbook: as given,
+    /// or pre-warped to `tan(π·f/fs)`.
+    private func warped(_ edge: Double, _ domain: IIRDesign.Domain) -> Double {
+        switch domain {
+        case .analog: edge
+        case .digital(let sampleRate): tan(.pi * edge / sampleRate)
+        }
+    }
+
+    /// The design of order `order` that the scheme's procedure gives at that order: the family
+    /// fitted to the scheme, at the natural edge of that order.
+    private func design(_ family: some FilterFamily, _ scheme: Scheme, order: Int) throws -> IIRDesign {
+        let loss = Amplification.decibels(scheme.loss), attenuation = Amplification.decibels(scheme.attenuation)
+        let ratio = try strategy(scheme.familyName).naturalFrequency(order: order, maximumLoss: loss, minimumAttenuation: attenuation)
+        let pass = warped(scheme.passband.edges[0], scheme.domain)
+        let natural: Double
+        if case .lowPass = scheme.passband { natural = ratio * pass } else { natural = pass / ratio }
+        let edge: Double
+        switch scheme.domain {
+        case .analog: edge = natural
+        case .digital(let sampleRate): edge = atan(natural) / .pi * sampleRate
+        }
+        return try IIRDesign(family.fitted(maximumLoss: loss, minimumAttenuation: attenuation), scheme.passband.replacingEdges([edge]),
+                             order: order, domain: scheme.domain)
+    }
+
     @Test func theDesignFromASchemeMeetsItsScheme() throws {
         var worstPass = -Double.infinity
         var worstStop = -Double.infinity
+        var smallestMiss = Double.infinity
+        var lowered = 0
         for scheme in try schemes(["butterworth", "chebyshev1", "chebyshev2", "elliptic"]) {
             let design = try open(family(scheme.familyName), scheme)
             let pass = scheme.passband.edges
@@ -170,11 +198,38 @@ struct FilterOrderTests {
                     #expect(level <= -scheme.attenuation + 1e-6, "\(scheme.golden.name): \(level) dB in the stop band")
                 }
             }
-            // The order is the minimum: one less does not meet the scheme for the same edges.
-            #expect(design.order >= 1)
+            // The order is the minimum (A-B5), for the low-pass and high-pass schemes: the
+            // fractional order from the textbook selectivity lies in (order − 1, order], and the
+            // design of one order less, its family fitted and at its natural edge, misses the
+            // attenuation at the stop-band edge. The band schemes rely on the order check
+            // against the oracle (`theDesignFromASchemeMatchesTheOraclesDesign`).
+            guard !scheme.passband.isBand else { continue }
+            let lowPass: Bool
+            if case .lowPass = scheme.passband { lowPass = true } else { lowPass = false }
+            let passEdge = warped(pass[0], scheme.domain), stopEdge = warped(stop[0], scheme.domain)
+            let fractional = try strategy(scheme.familyName).fractionalOrder(
+                selectivity: lowPass ? stopEdge / passEdge : passEdge / stopEdge,
+                maximumLoss: .decibels(scheme.loss), minimumAttenuation: .decibels(scheme.attenuation))
+            #expect(Double(design.order - 1) < fractional && fractional <= Double(design.order),
+                    "\(scheme.golden.name): order \(design.order) for the fractional order \(fractional)")
+            guard design.order > 1 else { continue }
+            let lower = try self.design(family(scheme.familyName), scheme, order: design.order - 1)
+            let stopFrequency: Double
+            switch scheme.domain {
+            case .analog: stopFrequency = stop[0]
+            case .digital(let sampleRate): stopFrequency = 2 * .pi * stop[0] / sampleRate
+            }
+            let level = try lower.zeroPoleGain.magnitudeResponse(at: [stopFrequency], in: .decibels(floor: -400))[0]
+            let miss = level + scheme.attenuation
+            #expect(miss > 0, "\(scheme.golden.name): order \(design.order - 1) reaches \(level) dB at the stop-band edge, which meets \(scheme.attenuation) dB")
+            smallestMiss = min(smallestMiss, miss)
+            lowered += 1
         }
+        #expect(lowered > 0)
         Measurements.shared.record("WP-418c scheme: worst pass-band excess over the maximum loss, dB", worstPass, bound: 1e-6)
         Measurements.shared.record("WP-418c scheme: worst stop-band shortfall of the attenuation, dB", worstStop, bound: 1e-6)
+        Measurements.shared.record("WP-418c scheme: smallest miss of the attenuation by one order less, low- and high-pass schemes (each above 0), dB",
+                                   smallestMiss, bound: .infinity)
     }
 
     @Test func theOrderIsTheSmallestThatMeetsTheScheme() throws {
@@ -381,5 +436,28 @@ struct FilterOrderTests {
         #expect(thrownError {
             _ = try BoundedMinimizer.minimize(from: 0, to: 1) { (_: Double) throws(DSPError) -> Double in throw DSPError.cancelled }
         } == .cancelled)
+    }
+
+    // MARK: Fix cycle 1 of M4b, D7.4 (I-4)
+
+    /// I-4: edges that are finite, positive and in order, but so close to 0 that the products
+    /// of the mapping underflow and the selectivity is 0 over 0, give no order. The scheme is
+    /// refused as `stopband`, an argument it has, for each of the four stock strategies; no
+    /// argument of a scheme is called `selectivity`.
+    @Test func aSchemeThatGivesNoSelectivityIsRefusedAsTheStopband() {
+        let strategies: [any FilterOrderStrategy] = [ButterworthOrderStrategy(), Chebyshev1OrderStrategy(), Chebyshev2OrderStrategy(), EllipticOrderStrategy()]
+        let schemes: [(passband: FilterResponse, stopband: FilterResponse)] = [
+            (.bandPass(from: 1e-322, to: 2e-322), .bandPass(from: 5e-323, to: 3e-322)),
+            (.bandStop(from: 5e-323, to: 3e-322), .bandStop(from: 1e-322, to: 2e-322)),
+        ]
+        for strategy in strategies {
+            for scheme in schemes {
+                let error = thrownError {
+                    _ = try strategy.minimumOrder(passband: scheme.passband, stopband: scheme.stopband, maximumLoss: .decibels(1), minimumAttenuation: .decibels(40), domain: .analog)
+                }
+                #expect(error?.invalidParameterName == "stopband", "\(type(of: strategy)), \(scheme.passband) against \(scheme.stopband): \(String(describing: error))")
+                #expect(error?.invalidParameterReason?.contains("too close to 0 or to each other") == true, "\(String(describing: error))")
+            }
+        }
     }
 }

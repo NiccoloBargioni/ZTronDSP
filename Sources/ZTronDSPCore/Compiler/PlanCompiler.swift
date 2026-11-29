@@ -13,6 +13,8 @@ struct PlanCompiler: Sendable {
         var maximumFrames: Int
         /// The format of the last analysis step, while the signal is frames of bins.
         var frames: FrameFormat?
+        /// The part of `environment.latency` that no kernel states (`LoweringContext.addLatency(_:)`).
+        var uncountedLatency: TimeInterval = 0
 
         /// The shape of the frames here: blocks of samples, single values, or what the last
         /// analysis step declared.
@@ -137,7 +139,8 @@ struct PlanCompiler: Sendable {
                     } else if !stageSteps.isEmpty {
                         stageSteps = [.region(IRRegion(
                             steps: stageSteps, origin: StepOrigin(path), position: before.position, activation: own,
-                            latency: cursor.environment.latency - before.environment.latency, outputMaximumFrames: cursor.maximumFrames))]
+                            latency: (cursor.environment.latency - before.environment.latency) - (cursor.uncountedLatency - before.uncountedLatency),
+                            outputMaximumFrames: cursor.maximumFrames))]
                         steps += stageSteps
                     }
                 } else {
@@ -240,6 +243,13 @@ struct PlanCompiler: Sendable {
                 cursor.maximumFrames = LoweringContext.maximumFrames(after: spec, from: cursor.maximumFrames)
                 try PlanCompiler.checkCountable(cursor.environment, behind: path)
             }
+            // A time the stage added that its kernels do not count: the environment behind it holds
+            // it, and a bypass does not (ACT-8).
+            if context.addedLatency > 0 {
+                cursor.environment = cursor.environment.addingLatency(context.addedLatency)
+                cursor.uncountedLatency += context.addedLatency
+                try PlanCompiler.checkCountable(cursor.environment, behind: path)
+            }
             cursor.domain = output
             if !output.isSampledSequence || output != .samples { cursor.maximumFrames = output == .samples ? cursor.maximumFrames : max(cursor.maximumFrames, 1) }
             if output.isScalarValued { cursor.maximumFrames = 1 }
@@ -317,32 +327,35 @@ struct PlanCompiler: Sendable {
     ///
     /// A figure that cannot be counted stays with the stage that stated it, so that the stage
     /// is refused by its own name when its kernel is made, and two stages that can each be
-    /// counted are never refused for a figure that neither of them stated (§9.3). So a gain
-    /// whose ramp is no count of frames at this rate does not fuse: the longer of two ramps
-    /// would hide a ramp that is no number, and put one that is too long under the name of
-    /// the other stage. And two filters fuse only when their latencies, each as its own
-    /// kernel would state it, add up to a figure one kernel can count.
+    /// counted are never refused for a figure that neither of them stated (§9.3). So two gains
+    /// fuse only when their ramps are the same count of frames at this rate: one ramp moves
+    /// every factor of a cascade, and a ramp that is no count stays with the stage that stated
+    /// it. And two filters fuse only when their latencies, each as its own kernel would state
+    /// it, add up to a figure one kernel can count.
     private func merge(_ first: IRKernel, _ second: IRKernel) -> IRKernel? {
         var fused = first
         // The rate at which the one kernel of both would be made: a gain keeps the rate.
         let rate = first.position.environment.sampleRate
-        func uncountable(_ rampA: TimeInterval, _ rampB: TimeInterval) -> Bool {
-            FrameCount.ramp(rampA, at: rate) == nil || FrameCount.ramp(rampB, at: rate) == nil
+        /// True when two ramps are the same count of frames at this rate, as their kernels would
+        /// count them: only then is one ramp right for both factors (F1).
+        func sameRamp(_ rampA: TimeInterval, _ rampB: TimeInterval) -> Bool {
+            guard let a = FrameCount.ramp(rampA, at: rate), let b = FrameCount.ramp(rampB, at: rate) else { return false }
+            return a == b
         }
         switch (first.spec, second.spec) {
-        case (.gain(_, let rampA), .gain(_, let rampB)) where uncountable(rampA, rampB),
-             (.gainCascade(_, let rampA), .gain(_, let rampB)) where uncountable(rampA, rampB),
-             (.gain(_, let rampA), .gainCascade(_, let rampB)) where uncountable(rampA, rampB),
-             (.gainCascade(_, let rampA), .gainCascade(_, let rampB)) where uncountable(rampA, rampB):
+        case (.gain(_, let rampA), .gain(_, let rampB)) where !sameRamp(rampA, rampB),
+             (.gainCascade(_, let rampA), .gain(_, let rampB)) where !sameRamp(rampA, rampB),
+             (.gain(_, let rampA), .gainCascade(_, let rampB)) where !sameRamp(rampA, rampB),
+             (.gainCascade(_, let rampA), .gainCascade(_, let rampB)) where !sameRamp(rampA, rampB):
             return nil
-        case (.gain(let a, let rampA), .gain(let b, let rampB)):                                              // F1
-            fused.spec = .gainCascade(factors: [a, b], ramp: max(rampA, rampB))
-        case (.gainCascade(let factors, let rampA), .gain(let b, let rampB)):
-            fused.spec = .gainCascade(factors: factors + [b], ramp: max(rampA, rampB))
-        case (.gain(let a, let rampA), .gainCascade(let factors, let rampB)):
-            fused.spec = .gainCascade(factors: [a] + factors, ramp: max(rampA, rampB))
-        case (.gainCascade(let a, let rampA), .gainCascade(let b, let rampB)):
-            fused.spec = .gainCascade(factors: a + b, ramp: max(rampA, rampB))
+        case (.gain(let a, let rampA), .gain(let b, _)):                                                      // F1
+            fused.spec = .gainCascade(factors: [a, b], ramp: rampA)
+        case (.gainCascade(let factors, let rampA), .gain(let b, _)):
+            fused.spec = .gainCascade(factors: factors + [b], ramp: rampA)
+        case (.gain(let a, let rampA), .gainCascade(let factors, _)):
+            fused.spec = .gainCascade(factors: [a] + factors, ramp: rampA)
+        case (.gainCascade(let a, let rampA), .gainCascade(let b, _)):
+            fused.spec = .gainCascade(factors: a + b, ramp: rampA)
         case (.biquad(let a, let precisionA), .biquad(let b, let precisionB)) where precisionA == precisionB:  // F2
             fused.spec = .biquad(sections: a + b, precision: precisionA)
         case (.fir(let a, let latencyA), .fir(let b, let latencyB))                                           // F3

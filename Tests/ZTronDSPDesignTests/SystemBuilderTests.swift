@@ -296,6 +296,75 @@ struct IIRSystemTests {
         #expect(Filter(system).replacingParameters([7, 7, 6, 11, -3, 2][...]) == Filter(moved))
         #expect(Pipeline().filter(system) == Pipeline { Filter(system) } && Pipeline().filter(system, isActive: false) != Pipeline { Filter(system) })
     }
+
+    // MARK: B-6 (fix cycle 1 of M4b, D6): the refusals of the resolution, and the elements as values
+
+    /// An element whose system is not finite, or not digital, is refused by its index, whatever
+    /// its own checks let through. A digital `ZeroPoleGain` is its own system, a zero that is not
+    /// a number included; an element of the caller's own may answer with an analog system (a
+    /// `ZeroPoleGain` refuses an analog domain itself, as "system").
+    @Test func anElementThatIsNoFiniteDigitalSystemIsRefusedByItsIndex() throws {
+        let notFinite = IIRSystem { Section(b: [1]); ZeroPoleGain(zeros: [Complex(.nan)], poles: [], gain: 1, domain: .digital) }
+        let analog = IIRSystem { Section(b: [1]); AnAnalogIntegrator() }
+        for (name, system) in [("a zero that is not a number", notFinite), ("an analog system", analog)] {
+            let error = thrownError { _ = try system.zeroPoleGain(sampleRate: rate) }
+            #expect(error?.invalidParameterName == "element 1", "\(name): \(String(describing: error))")
+            #expect(error?.invalidParameterReason?.contains("is not a finite digital system at 48000.0 Hz") == true, "\(name): \(String(describing: error))")
+        }
+    }
+
+    /// An element of the caller's own whose system is analog: an integrator, 1 / s.
+    private struct AnAnalogIntegrator: IIRSystemElement {
+        func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
+            ZeroPoleGain(zeros: [], poles: [.zero], gain: 1, domain: .analog)
+        }
+    }
+
+    /// Gains that are finite each and whose product is not are refused, as "gain".
+    @Test func gainsThatMultiplyBeyondRangeAreRefused() throws {
+        let loud = ZeroPoleGain(zeros: [], poles: [], gain: 1e200, domain: .digital)
+        #expect(try IIRSystem { loud }.zeroPoleGain(sampleRate: rate).gain == 1e200, "one of them is a system")
+        let error = thrownError { _ = try IIRSystem { loud; loud }.zeroPoleGain(sampleRate: rate) }
+        #expect(error?.invalidParameterName == "gain", "\(String(describing: error))")
+        #expect(error?.invalidParameterReason?.contains("multiply to a number that is not finite") == true, "\(String(describing: error))")
+    }
+
+    /// A pin of the typed storage (D6): two systems are equal, and hash alike, when their elements
+    /// are of the same types with the same values in the same order, as when the builder stored
+    /// them as `AnyStrategy`. The type of an element counts, not only the system it stands for.
+    @Test func systemsCompareByTheTypesAndValuesOfTheirElements() throws {
+        func system(radius: Double) -> IIRSystem {
+            IIRSystem { Zero(at: Complex(0.5)); Pole(radius: radius, frequency: .hertz(50)); Section(b: [1, 1]) }
+        }
+        let one = system(radius: 0.9), same = system(radius: 0.9), other = system(radius: 0.8)
+        #expect(one == same && one.hashValue == same.hashValue, "the same types and values")
+        #expect(Set([one, same, other, system(radius: 0.8)]).count == 2, "a set holds each system once")
+        #expect(one != other, "another value")
+        #expect(one != IIRSystem { Pole(radius: 0.9, frequency: .hertz(50)); Zero(at: Complex(0.5)); Section(b: [1, 1]) }, "another order")
+        // Another type: a zero at 0.5 and the same zero as zeros, poles and gain are one system, and two elements.
+        let asZero = IIRSystem { Zero(at: Complex(0.5)) }
+        let asZeroPoleGain = IIRSystem { ZeroPoleGain(zeros: [Complex(0.5)], poles: [.zero], gain: 1, domain: .digital) }
+        #expect(try asZero.zeroPoleGain(sampleRate: rate) == asZeroPoleGain.zeroPoleGain(sampleRate: rate))
+        #expect(asZero != asZeroPoleGain, "another type")
+        // Two types of the caller's own that hold the same value.
+        #expect(IIRSystem { Scale(factor: 2) } == IIRSystem { Scale(factor: 2) } && IIRSystem { Scale(factor: 2) } != IIRSystem { TwinScale(factor: 2) })
+        #expect(Set([IIRSystem { Scale(factor: 2) }, IIRSystem { TwinScale(factor: 2) }, IIRSystem { Scale(factor: 2) }]).count == 2)
+    }
+
+    /// Two element types of the caller's own, each a gain held as one value.
+    private struct Scale: IIRSystemElement {
+        let factor: Double
+        func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
+            ZeroPoleGain(zeros: [], poles: [], gain: factor, domain: .digital)
+        }
+    }
+
+    private struct TwinScale: IIRSystemElement {
+        let factor: Double
+        func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
+            ZeroPoleGain(zeros: [], poles: [], gain: factor, domain: .digital)
+        }
+    }
 }
 
 /// WP-431d. `FIRSystem { }`: `Taps`, `Zero`, `LeastSquares`, the FIR design values.
@@ -347,7 +416,7 @@ struct FIRSystemTests {
         #expect(try taps(BandStop(.leastSquares, from: .hertz(3_000), to: .hertz(9_000), transition: .hertz(1_200), length: 31))
             == FIRDesign(.leastSquares, .bandStop(from: 3_000, to: 9_000), length: 31, transition: 1_200, sampleRate: rate).taps)
         // What has no pole away from the origin is an FIR element too.
-        #expect(try taps(Pole(at: .zero)) == [0, 1], "a pole at the origin is a delay of one sample")
+        #expect(try taps(Pole(at: .zero)) == [1], "a pole at the origin is the factor 1: it changes nothing")
         #expect(try taps(Section(b: [2, 4, 6], a: [2])) == [1, 2, 3])
         #expect(try taps(DifferenceEquation(b: [0, 0, 0.5])) == [0, 0, 0.5])
         // Systems nest; no elements is the identity.
@@ -409,6 +478,36 @@ struct FIRSystemTests {
         #expect(switched?.invalidParameterName == "isActive")
     }
 
+    /// B-2 (fix cycle 1 of M4b, D4; CR-038 item 3): every element is its factor in z⁻¹, in both
+    /// builders. A pole at the origin is the factor 1 / (1 − 0·z⁻¹), which is 1: in an
+    /// `FIRSystem` it changes nothing, as in an `IIRSystem`; a delay of one sample is
+    /// `Taps([0, 1])`. So the same elements are the same system in both builders: their
+    /// responses agree, and so do the impulse responses of their filters.
+    @Test func bothBuildersReadAPoleAtTheOriginAsTheSameFactor() throws {
+        let fir = FIRSystem { Zero(at: Complex(0.5)); Pole(at: .zero); Taps([1, 2, 1]) }
+        let iir = IIRSystem { Zero(at: Complex(0.5)); Pole(at: .zero); Section(b: [1, 2, 1]) }
+        let frequencies = (0 ..< 16).map { Double($0) * .pi / 15 }
+        let firResponse = try fir.frequencyResponse(at: frequencies), iirResponse = try iir.frequencyResponse(at: frequencies)
+        for (index, frequency) in frequencies.enumerated() {
+            #expect((firResponse[index] - iirResponse[index]).magnitude < 1e-12,
+                    "ω = \(frequency): the FIR form \(firResponse[index]), the IIR form \(iirResponse[index])")
+        }
+        let format = SignalFormat(sampleRate: rate)
+        let impulse = TestSignal.impulse(count: 64)
+        let fromTheFIR = try Pipeline { Filter(fir) }.process(impulse, format: format)
+        let fromTheIIR = try Pipeline { Filter(iir) }.process(impulse, format: format)
+        expectClose(fromTheFIR, fromTheIIR, .absolute(1e-6), "the impulse responses of the two filters")
+        // A pole at the origin adds no tap: 1 + 2·z⁻¹, whose response at ω is 1 + 2·e^(−jω)
+        // (at 0.3 rad/sample 2.910673 − 0.591040j, where the delay gave 2.606008 − 1.424805j).
+        let short = FIRSystem { Taps([1, 2]); Pole(at: .zero) }
+        #expect(try short.taps(sampleRate: rate) == [1, 2])
+        let response = try short.frequencyResponse(at: [0.3, 1.1])
+        for (index, omega) in [0.3, 1.1].enumerated() {
+            let expected = Complex(1 + 2 * cos(omega), -2 * sin(omega))
+            #expect((response[index] - expected).magnitude < 1e-12, "ω = \(omega): \(response[index]), not \(expected)")
+        }
+    }
+
     @Test func theBuilderTakesControlFlow() throws {
         func system(smooth: Bool, repeats: Int, kind: Int) -> FIRSystem {
             FIRSystem {
@@ -423,7 +522,7 @@ struct FIRSystemTests {
             }
         }
         #expect(system(smooth: true, repeats: 2, kind: 0).elementCount == 6)
-        #expect(try system(smooth: false, repeats: 0, kind: 1).taps(sampleRate: rate) == [0, 1, 0.5, 0])
+        #expect(try system(smooth: false, repeats: 0, kind: 1).taps(sampleRate: rate) == [1, 0.5, 0])
         #expect(system(smooth: true, repeats: 1, kind: 0) == system(smooth: true, repeats: 1, kind: 0))
         #expect(system(smooth: true, repeats: 1, kind: 0) != system(smooth: true, repeats: 2, kind: 0))
         // The continuous values of the elements are the system's.
@@ -468,5 +567,75 @@ struct FIRSystemTests {
         #expect(thrownError { _ = try long.zeros }?.isUnsupportedConfiguration == true)
         expectClose(try long.magnitudeResponse(at: [0])[0], 1.0, .absolute(1e-12))
         expectClose(try #require(try long.groupDelay(at: [0.1])[0]), 300.0, .absolute(1e-9))
+    }
+
+    // MARK: B-7 (fix cycle 1 of M4b, D6): the refusals of the taps and of the roots, and the elements as values
+
+    /// An element with no taps, or with a tap that is not finite, is refused by its index. `Taps`
+    /// refuses both itself, as "taps"; an element of the caller's own need not.
+    @Test func anElementWithNoFiniteTapsIsRefusedByItsIndex() throws {
+        for taps in [[], [.nan], [1, .infinity]] as [[Double]] {
+            let error = thrownError { _ = try FIRSystem { UncheckedTaps(values: taps) }.taps(sampleRate: rate) }
+            #expect(error?.invalidParameterName == "element 0", "\(taps): \(String(describing: error))")
+            #expect(error?.invalidParameterReason?.contains("has no finite taps at 48000.0 Hz") == true, "\(taps): \(String(describing: error))")
+        }
+        #expect(thrownError { _ = try FIRSystem { Taps([]) }.taps(sampleRate: rate) }?.invalidParameterName == "taps")
+    }
+
+    /// An element of the caller's own that returns its taps as they are, unchecked.
+    private struct UncheckedTaps: FIRSystemElement {
+        let values: [Double]
+        func taps(sampleRate: Double) throws(DSPError) -> [Double] { values }
+    }
+
+    /// The elements together convolve to at most `maximumLength` taps. Two delays of 599 999
+    /// samples are 600 000 taps each and 1 199 999 together. Delays, so that a convolution made
+    /// in spite of the limit is quick: it skips the taps that are zero.
+    @Test func elementsThatConvolveBeyondTheLimitAreRefused() throws {
+        func delay(_ samples: Int) -> Taps { Taps([Double](repeating: 0, count: samples) + [1]) }
+        #expect(try FIRSystem { delay(599_999) }.taps(sampleRate: rate).count == 600_000, "one of them is a system")
+        let error = thrownError { _ = try FIRSystem { delay(599_999); delay(599_999) }.taps(sampleRate: rate) }
+        #expect(error?.isUnsupportedConfiguration == true, "\(String(describing: error))")
+        // At the limit: `maximumLength` taps are a system, one more is not.
+        let longest = FIRSystem.maximumLength - 1
+        #expect(try FIRSystem { delay(longest); Taps([1]) }.taps(sampleRate: rate).count == FIRSystem.maximumLength)
+        #expect(thrownError { _ = try FIRSystem { delay(longest); delay(1) }.taps(sampleRate: rate) }?.isUnsupportedConfiguration == true)
+    }
+
+    /// Taps that are finite each and whose convolution is not are refused, as "taps".
+    @Test func tapsThatConvolveBeyondRangeAreRefused() throws {
+        #expect(try FIRSystem { Taps([1e200]) }.taps(sampleRate: rate) == [1e200], "one of them is a system")
+        let error = thrownError { _ = try FIRSystem { Taps([1e200]); Taps([1e200]) }.taps(sampleRate: rate) }
+        #expect(error?.invalidParameterName == "taps", "\(String(describing: error))")
+        #expect(error?.invalidParameterReason?.contains("convolve to a number that is not finite") == true, "\(String(describing: error))")
+    }
+
+    /// Taps that are all zero are a system with no zeros and no poles: the root finder is not
+    /// asked for the roots of the zero polynomial, which has no finite set of them.
+    @Test func allZeroTapsHaveNoRoots() throws {
+        let silent = FIRSystem { Taps([0, 0, 0]) }
+        let zeros = try silent.zeros, poles = try silent.poles, gain = try silent.gain
+        #expect(zeros.isEmpty && poles.isEmpty && gain == 0, "zeros \(zeros), poles \(poles), gain \(gain)")
+        #expect(try silent.magnitudeResponse(at: [0, 1, .pi]) == [0, 0, 0])
+    }
+
+    /// The pin of the typed storage (D6) for the FIR builder, as
+    /// `IIRSystemTests.systemsCompareByTheTypesAndValuesOfTheirElements`.
+    @Test func systemsCompareByTheTypesAndValuesOfTheirElements() throws {
+        func system(first: Double) -> FIRSystem {
+            FIRSystem { Taps([first, 1]); Zero(at: Complex(0.5)); LowPass(.windowedSinc(), cutoff: .hertz(1_000), length: 31) }
+        }
+        let one = system(first: 0.5), same = system(first: 0.5), other = system(first: 0.25)
+        #expect(one == same && one.hashValue == same.hashValue, "the same types and values")
+        #expect(Set([one, same, other, system(first: 0.25)]).count == 2, "a set holds each system once")
+        #expect(one != other, "another value")
+        #expect(one != FIRSystem { Zero(at: Complex(0.5)); Taps([0.5, 1]); LowPass(.windowedSinc(), cutoff: .hertz(1_000), length: 31) }, "another order")
+        // Another type: a zero at 0.5 and its taps are one filter, and two elements.
+        let asZero = FIRSystem { Zero(at: Complex(0.5)) }, asTaps = FIRSystem { Taps([1, -0.5]) }
+        #expect(try asZero.taps(sampleRate: rate) == asTaps.taps(sampleRate: rate))
+        #expect(asZero != asTaps, "another type")
+        // Two types that hold the same value.
+        #expect(FIRSystem { UncheckedTaps(values: [2]) } == FIRSystem { UncheckedTaps(values: [2]) } && FIRSystem { Taps([2]) } != FIRSystem { UncheckedTaps(values: [2]) })
+        #expect(Set([FIRSystem { Taps([2]) }, FIRSystem { UncheckedTaps(values: [2]) }, FIRSystem { Taps([2]) }]).count == 2)
     }
 }

@@ -75,6 +75,22 @@ static void ztd_alpha_beta_destroy(void *state) {
     free(tracker);
 }
 
+/* The frames the tracker needs to settle, by the rule of the biquads (ztd_biquad_settling):
+   its poles are the roots of z^2 - (2 - alpha - beta) z + (1 - alpha). The position of a
+   tracker with alpha = 1 is the measurement itself, and the velocity of one with beta = 0
+   is constant: neither has anything to settle. With beta = 0 the position settles as its
+   one pole 1 - alpha; the other pole, at 1, is the constant velocity, the same in a tracker
+   that has always run. Control context. */
+static uint32_t ztd_alpha_beta_settling(double alpha, double beta, bool output_velocity) {
+    if (output_velocity ? beta == 0.0 : alpha == 1.0) return 0;
+    if (beta == 0.0) {
+        const double first_order[5] = {1.0, 0.0, 0.0, -(1.0 - alpha), 0.0};
+        return ztd_biquad_settling(first_order, 1);
+    }
+    const double second_order[5] = {1.0, 0.0, 0.0, -(2.0 - alpha - beta), 1.0 - alpha};
+    return ztd_biquad_settling(second_order, 1);
+}
+
 ztd_kernel_t ztd_alpha_beta_create(uint32_t channels, float alpha, float beta, float time_step,
                                    float initial_position, float initial_velocity, bool output_velocity) {
     /* A time step that is not a positive, finite number has no beta / dt. */
@@ -104,7 +120,7 @@ ztd_kernel_t ztd_alpha_beta_create(uint32_t channels, float alpha, float beta, f
         .destroy = ztd_alpha_beta_destroy,
         .state = tracker,
         .latency_frames = 0,
-        .settling_frames = 0,
+        .settling_frames = ztd_alpha_beta_settling((double)alpha, (double)beta, output_velocity),
     };
     return kernel;
 }

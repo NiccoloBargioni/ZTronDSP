@@ -89,11 +89,33 @@ struct AlphaBetaKernelTests {
         #expect(abs(tracker.kernel(velocityOut: true).run(slope)[3_999] - 2) < 1e-3)
     }
 
+    /// ACT-7, SWAP-2 (fix cycle 1 of M4b, D2): the tracker states the settling time of its
+    /// slowest pole, by the rule of the biquads (`ztd_biquad_settling`, the frames to decay by
+    /// 100 dB); its poles are the roots of z² − (2 − alpha − beta)·z + (1 − alpha). The position
+    /// of a tracker with alpha = 1 and the velocity of one with beta = 0 have nothing to settle;
+    /// with beta = 0 the position settles as its one pole 1 − alpha; a tracker that does not
+    /// decay states the cap, 2²⁴ frames. The figures are those of the gains in single precision,
+    /// as the kernel takes them.
+    @Test func theSettlingTimeIsThatOfTheSlowestPole() {
+        let table: [(alpha: Float, beta: Float, position: Int, velocity: Int)] = [
+            (0.85, 0.005, 1_950, 1_950), (0.5, 0.1, 34, 34), (0.05, 0.0005, 846, 846), (1, 0, 0, 0),
+            (0, 0, 16_777_216, 0), (0.3, 0.01, 310, 310), (0.3, 0.02, 130, 130), (0.02, 0.0002, 1_140, 1_140),
+            (0.002, 0.000002, 11_502, 11_502), (0.5, 0, 17, 0), (1, 0.1, 0, 110), (1.5, 0.9, 171, 171),
+            (1.9, 0.19, 2_188, 2_188), (0.2, 0.01, 152, 152), (0.2, 0.02, 104, 104),
+        ]
+        for row in table {
+            let tracker = Tracker(alpha: row.alpha, beta: row.beta)
+            let position = tracker.kernel().settling, velocity = tracker.kernel(velocityOut: true).settling
+            #expect(position == row.position, "(\(row.alpha), \(row.beta)), the position: \(position) frames")
+            #expect(velocity == row.velocity, "(\(row.alpha), \(row.beta)), the velocity: \(velocity) frames")
+        }
+    }
+
     @Test func aResetReturnsToTheInitialState() {
         let tracker = Tracker(alpha: 0.3, beta: 0.01, step: 1 / 48_000, position: 0.7, velocity: -20)
         let input = measurement(1_000, seed: 2_183)
         let rig = tracker.kernel()
-        #expect(!rig.isNull && rig.latency == 0 && rig.settling == 0 && !rig.hasCommand)
+        #expect(!rig.isNull && rig.latency == 0 && rig.settling == 310 && !rig.hasCommand)
         let first = rig.run(input)
         #expect(first[0] != 0.7, "the first output is the state after the first measurement")
         rig.reset()

@@ -26,12 +26,16 @@ extension DSP {
     /// - Parameters:
     ///   - factor: 1 … ``maximumRateChangeFactor``.
     ///   - rejection: The least attenuation of the stop band, as a number of decibels; 80 by
-    ///     default.
+    ///     default. Any rejection the taps can reach is designed and met: up to about 280 dB,
+    ///     as the taps are double-precision numbers, depending on the factor and the share of
+    ///     the band. One that no length reaches is refused as `rejection`.
     ///   - passband: The share of the lower Nyquist frequency that the pass band reaches,
     ///     strictly between 0 and 1; 0.8 by default. The rest is the transition band: a
     ///     larger share keeps more of the band and makes a longer filter.
     /// - Throws: `DSPError.invalidParameter` for a factor, a rejection or a share out of
-    ///   range.
+    ///   range, and naming `rejection` for a rejection no length of the filter reaches;
+    ///   `DSPError.unsupportedConfiguration` when the filter would be longer than the longest
+    ///   supported one.
     public static func rateChangeTaps(
         by factor: Int, rejection: Amplification = .decibels(80), passband: Double = 0.8
     ) throws(DSPError) -> [Double] {
@@ -45,10 +49,16 @@ extension DSP {
         guard factor > 1 else { return [1] }
         // In units of the higher Nyquist frequency (a sample rate of 2).
         let stop = 1 / Double(factor)
-        return try FIRDesign.search(
-            WindowedSincMethod(), passband: .lowPass(cutoff: passband * stop), stopband: .lowPass(cutoff: stop), loss: nil,
-            attenuation: attenuation, sampleRate: 2, lengthStep: 2 * factor
-        ).taps
+        do throws(DSPError) {
+            return try FIRDesign.search(
+                WindowedSincMethod(), passband: .lowPass(cutoff: passband * stop), stopband: .lowPass(cutoff: stop), loss: nil,
+                attenuation: attenuation, sampleRate: 2, lengthStep: 2 * factor
+            ).taps
+        } catch {
+            // The search names the argument of a tolerance scheme; a rate change has another.
+            guard case .invalidParameter(_, "minimumAttenuation", _) = error else { throw error }
+            throw .invalidParameter(stage: .none, parameter: "rejection", reason: "the low-pass of a rate change by \(factor) does not reach \(attenuation) dB at any length it was tried at: its taps are double-precision numbers, and a few hundred decibels is the most they give; ask for less")
+        }
     }
 
     /// Low-pass, then keep every `factor`-th sample: the offline twin of the `Decimate` stage
@@ -101,7 +111,8 @@ extension DSP {
 public struct Decimate: SequenceStage {
     /// The factor the rate is divided by. Usable on any thread.
     public let factor: Int
-    /// The least attenuation from the new Nyquist frequency up. Usable on any thread.
+    /// The least attenuation from the new Nyquist frequency up: any the taps can reach, up to
+    /// about 280 dB, is designed and met. Usable on any thread.
     public let rejection: Amplification
     /// The share of the new Nyquist frequency that the pass band reaches. Usable on any thread.
     public let passband: Double
@@ -112,7 +123,9 @@ public struct Decimate: SequenceStage {
     ///
     /// - Parameters:
     ///   - factor: 1 … 4 096.
-    ///   - rejection: 80 dB by default (§6.12).
+    ///   - rejection: 80 dB by default (§6.12). Any rejection the taps can reach is designed
+    ///     and met, up to about 280 dB as the taps are double-precision numbers; one that no
+    ///     length of the filter reaches is refused as `rejection` when the stage is lowered.
     ///   - passband: 0.8 by default: the band up to 0.8 of the new Nyquist frequency passes
     ///     unchanged; the rest of it is the transition band.
     ///   - isActive: `true`, `false`, `.active`, `.bypassed`, or a SwiftUI `Binding<Bool>`.
@@ -231,7 +244,8 @@ public struct Upsample: SequenceStage {
 public struct Interpolate: SequenceStage {
     /// The factor the rate is multiplied by. Usable on any thread.
     public let factor: Int
-    /// The least attenuation of the images. Usable on any thread.
+    /// The least attenuation of the images: any the taps can reach, up to about 280 dB, is
+    /// designed and met. Usable on any thread.
     public let rejection: Amplification
     /// The share of the old Nyquist frequency that the pass band reaches. Usable on any thread.
     public let passband: Double
@@ -242,7 +256,9 @@ public struct Interpolate: SequenceStage {
     ///
     /// - Parameters:
     ///   - factor: 1 … 4 096.
-    ///   - rejection: 80 dB by default (§6.12).
+    ///   - rejection: 80 dB by default (§6.12). Any rejection the taps can reach is designed
+    ///     and met, up to about 280 dB as the taps are double-precision numbers; one that no
+    ///     length of the filter reaches is refused as `rejection` when the stage is lowered.
     ///   - passband: 0.8 by default: the band up to 0.8 of the old Nyquist frequency passes
     ///     unchanged; the rest of it is the transition band.
     ///   - isActive: `true`, `false`, `.active`, `.bypassed`, or a SwiftUI `Binding<Bool>`.

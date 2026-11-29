@@ -4,7 +4,7 @@ import ZTronDSPCore
 /// an app never names it. An immutable value, usable on any thread; the builder allocates it
 /// as it gathers.
 public struct IIRSystemContent: Hashable, Sendable {
-    let elements: [AnyStrategy]
+    let elements: [IIRElement]
 }
 
 /// The result builder behind `IIRSystem { … }`: one element per line (§6.3.7), with `if`,
@@ -16,7 +16,7 @@ public struct IIRSystemContent: Hashable, Sendable {
 public enum IIRSystemBuilder {
     /// An element. Usable on any thread.
     public static func buildExpression(_ element: some IIRSystemElement) -> IIRSystemContent {
-        IIRSystemContent(elements: [AnyStrategy(element)])
+        IIRSystemContent(elements: [IIRElement(element)])
     }
 
     /// Unavailable: it exists for its diagnostic, which names the elements an `IIRSystem` holds and
@@ -88,7 +88,7 @@ public enum IIRSystemBuilder {
 /// An immutable value, usable on any thread. Resolving it is design maths: it allocates and
 /// belongs on a control or background context.
 public struct IIRSystem: LTISystem, IIRSystemElement {
-    let elements: [AnyStrategy]
+    let elements: [IIRElement]
 
     /// A system from a block of elements. Runs the block where it is called, on any thread, and
     /// allocates the elements.
@@ -96,7 +96,7 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
         elements = content().elements
     }
 
-    init(elements: [AnyStrategy]) {
+    init(elements: [IIRElement]) {
         self.elements = elements
     }
 
@@ -114,7 +114,10 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
         let poleConditions: [Double?]
     }
 
-    func resolved(sampleRate: Double) throws(DSPError) -> Resolved {
+    /// The product of the elements at `sampleRate`, each resolved once; `checkpoint` is asked
+    /// before each element, and between the root findings of an element found from
+    /// coefficients (BL-4).
+    func resolved(sampleRate: Double, checkpoint: BackgroundWork.Checkpoint? = nil) throws(DSPError) -> Resolved {
         try IIRDesign.validate(sampleRate: sampleRate)
         var zeros: [Complex] = []
         var poles: [Complex] = []
@@ -122,13 +125,19 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
         var poleConditions: [Double?] = []
         var gain = 1.0
         for (index, boxed) in elements.enumerated() {
-            guard let element = boxed.value(as: (any IIRSystemElement).self) else {
-                throw .invalidParameter(stage: .none, parameter: "element \(index)", reason: "this value is not an element of an IIR system")
-            }
+            try checkpoint?.check()
+            let element = boxed.base
             try SystemResolution.requireDefaultActivation(of: element, index: index)
             let part: ZeroPoleGain
+            var conditions: (zeros: [Double], poles: [Double])?
             do throws(DSPError) {
-                part = try element.zeroPoleGain(sampleRate: sampleRate)
+                if let conditioned = element as? any ConditionedSystemElement {
+                    let found = try conditioned.conditionedZeroPoleGain(sampleRate: sampleRate, checkpoint: checkpoint)
+                    part = found.system
+                    conditions = (found.zeros, found.poles)
+                } else {
+                    part = try element.zeroPoleGain(sampleRate: sampleRate)
+                }
             } catch {
                 throw SystemResolution.attributed(error, to: element, index: index)
             }
@@ -138,8 +147,7 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
             zeros += part.zeros
             poles += part.poles
             gain *= part.gain
-            if let conditioned = element as? any ConditionedSystemElement {
-                let conditions = try conditioned.rootConditions(sampleRate: sampleRate)
+            if let conditions {
                 zeroConditions += conditions.zeros.count == part.zeros.count ? conditions.zeros.map { Optional($0) } : [Double?](repeating: nil, count: part.zeros.count)
                 poleConditions += conditions.poles.count == part.poles.count ? conditions.poles.map { Optional($0) } : [Double?](repeating: nil, count: part.poles.count)
             } else {
@@ -195,7 +203,12 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
     /// - Throws: what ``zeroPoleGain(sampleRate:)`` throws; `DSPError.invalidParameter` when
     ///   the zeros or the poles are not closed under conjugation.
     public func secondOrderSections(sampleRate: Double) throws(DSPError) -> SecondOrderSections {
-        let system = try zeroPoleGain(sampleRate: sampleRate)
+        try Self.cascade(of: try zeroPoleGain(sampleRate: sampleRate))
+    }
+
+    /// The cascade of a system already resolved, as ``secondOrderSections(sampleRate:)``
+    /// gives it: the analysis pairs what it resolved, and resolves no element again (BL-4).
+    static func cascade(of system: ZeroPoleGain) throws(DSPError) -> SecondOrderSections {
         if system.zeros.isEmpty, system.poles.isEmpty, system.gain == 1 {
             return SecondOrderSections(sections: [], domain: .digital)
         }
@@ -222,13 +235,13 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
 
     /// True when an element depends on the sample rate. Usable on any thread.
     public var dependsOnSampleRate: Bool {
-        elements.contains { ($0.value(as: (any IIRSystemElement).self))?.dependsOnSampleRate ?? true }
+        elements.contains { $0.base.dependsOnSampleRate }
     }
 
     /// The continuous values of the elements, in order (ANI-2). Usable on any thread; it may
     /// allocate.
     public var parameters: [Double] {
-        elements.flatMap { ($0.value(as: (any IIRSystemElement).self))?.parameters ?? [] }
+        elements.flatMap { $0.base.parameters }
     }
 
     /// The system with the continuous values of its elements replaced. Usable on any thread; it may
@@ -236,19 +249,15 @@ public struct IIRSystem: LTISystem, IIRSystemElement {
     public func replacingParameters(_ values: ArraySlice<Double>) -> IIRSystem {
         guard values.count == parameters.count else { return self }
         var remaining = values
-        var replaced: [AnyStrategy] = []
+        var replaced: [IIRElement] = []
         for boxed in elements {
-            guard let element = boxed.value(as: (any IIRSystemElement).self) else {
-                replaced.append(boxed)
-                continue
-            }
-            func open<Element: IIRSystemElement>(_ element: Element) -> AnyStrategy {
+            func open<Element: IIRSystemElement>(_ element: Element) -> IIRElement {
                 let count = element.parameters.count
                 let own = remaining.prefix(count)
                 remaining = remaining.dropFirst(count)
-                return count == 0 ? boxed : AnyStrategy(element.replacingParameters(own))
+                return count == 0 ? boxed : IIRElement(element.replacingParameters(own))
             }
-            replaced.append(open(element))
+            replaced.append(open(boxed.base))
         }
         return IIRSystem(elements: replaced)
     }

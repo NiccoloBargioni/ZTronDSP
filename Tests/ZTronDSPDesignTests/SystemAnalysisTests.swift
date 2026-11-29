@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import ZTronDSPCore
+@testable import ZTronDSPCore
 @testable import ZTronDSPDesign
 import ZTronDSPTesting
 
@@ -190,6 +190,127 @@ struct SystemAnalysisFigureTests {
         let system = try SystemAnalysis.analyse(IIRSystem { Pole(radius: 1, frequency: .radiansPerSample(0.3)) }, sampleRate: 48_000)
         #expect(!system.isStable && system.stabilityMargin == 0)
     }
+
+    // MARK: GA-2 (fix cycle 1 of M4b, D7.7): the single-against-double figure against a model of its kernels
+
+    /// The single-precision C loop as `ztd_biquad.c` writes it (`ztd_biquad_process_native`):
+    /// direct form I, one delay line shared by the sections (the inputs of section s at 2·s, its
+    /// outputs at 2·s + 2), each output `k0·v + k1·x1 + k2·x0 − k3·y1 − k4·y0` in `Float`, from
+    /// left to right and without a fused multiply-add (the file compiles with `FP_CONTRACT OFF`),
+    /// and at the end of each block every state value below 10⁻²⁰ in magnitude set to zero
+    /// (`ZTD_STATE_FLOOR`, `ztd_base.h`). Written again here, from the C, not from the kernel.
+    private struct SingleModel {
+        let k: [Float]
+        let sections: Int
+        var delay: [Float]
+
+        init(_ realised: [BiquadSection]) {
+            k = realised.flatMap { $0.coefficients.map { Float($0) } }
+            sections = realised.count
+            delay = [Float](repeating: 0, count: 2 * realised.count + 2)
+        }
+
+        mutating func process(_ block: ArraySlice<Float>) -> [Float] {
+            var output: [Float] = []
+            output.reserveCapacity(block.count)
+            for sample in block {
+                var value = sample
+                for section in 0 ..< sections {
+                    let c = 5 * section, x = 2 * section
+                    let x0 = delay[x], x1 = delay[x + 1], y0 = delay[x + 2], y1 = delay[x + 3]
+                    let result = k[c] * value + k[c + 1] * x1 + k[c + 2] * x0 - k[c + 3] * y1 - k[c + 4] * y0
+                    delay[x] = x1
+                    delay[x + 1] = value
+                    value = result
+                }
+                delay[2 * sections] = delay[2 * sections + 1]
+                delay[2 * sections + 1] = value
+                output.append(value)
+            }
+            let floor = Float(1e-20)                        // ZTD_STATE_FLOOR, ztd_base.h
+            for index in delay.indices where delay[index] < floor && delay[index] > -floor { delay[index] = 0 }
+            return output
+        }
+    }
+
+    /// The double-precision kernel as `ztd_biquad_double.c` writes it: transposed direct form
+    /// II in `Double`, without a fused multiply-add, each output rounded to `Float`, and the
+    /// state below 10⁻²⁰ set to zero at the end of each block.
+    private struct DoubleModel {
+        let k: [Double]
+        let sections: Int
+        var state: [Double]
+
+        init(_ realised: [BiquadSection]) {
+            k = realised.flatMap(\.coefficients)
+            sections = realised.count
+            state = [Double](repeating: 0, count: 2 * realised.count)
+        }
+
+        mutating func process(_ block: ArraySlice<Float>) -> [Float] {
+            var output: [Float] = []
+            output.reserveCapacity(block.count)
+            for sample in block {
+                var value = Double(sample)
+                for section in 0 ..< sections {
+                    let c = 5 * section, s = 2 * section
+                    let result = k[c] * value + state[s]
+                    state[s] = k[c + 1] * value - k[c + 3] * result + state[s + 1]
+                    state[s + 1] = k[c + 2] * value - k[c + 4] * result
+                    value = result
+                }
+                output.append(Float(value))
+            }
+            let floor = 1e-20                               // ZTD_STATE_FLOOR, ztd_base.h
+            for index in state.indices where state[index] < floor && state[index] > -floor { state[index] = 0 }
+            return output
+        }
+    }
+
+    /// The figure from the two models: the measurement's own signals in blocks of 512; for each,
+    /// the peak of the double-precision output and the largest difference, taken in `Float`; the
+    /// larger ratio over the two signals in decibels; the largest finite number when an output is
+    /// not finite.
+    private static func modelDeviation(of realised: [BiquadSection]) -> Double {
+        var worst = 0.0
+        var isFinite = true
+        for signal in PrecisionMeasurement.signals() {
+            var single = SingleModel(realised), double = DoubleModel(realised)
+            var peak = 0.0, difference = 0.0
+            var position = 0
+            while position < signal.count {
+                let end = min(position + 512, signal.count)
+                let fast = single.process(signal[position ..< end]), exact = double.process(signal[position ..< end])
+                for index in fast.indices {
+                    if !(fast[index].isFinite && exact[index].isFinite) { isFinite = false }
+                    peak = max(peak, Double(abs(exact[index])))
+                    difference = max(difference, Double(abs(fast[index] - exact[index])))
+                }
+                position = end
+            }
+            if peak > 0 { worst = max(worst, difference / peak) }
+        }
+        guard isFinite else { return .greatestFiniteMagnitude }
+        return DSP.decibels(fromAmplitude: worst)
+    }
+
+    /// GA-2: the single-against-double figure of the stress fixtures is the one an independent
+    /// model of the two kernels gives: the measurement runs the kernels it names, on the signals
+    /// it names, and reads the figure as it says.
+    @Test func theSingleAgainstDoubleFigureIsThatOfAnIndependentModelOfItsKernel() throws {
+        var largest = 0.0, accelerated = 0.0
+        for fixture in StressFixture.filtersNearZero + StressFixture.filtersNearNyquist {
+            let realised = try design(of: fixture).secondOrderSections.spreadingGain().biquadSections
+            let model = Self.modelDeviation(of: realised)
+            let measured = try PrecisionMeasurement.deviation(of: realised, accelerated: false, channelCount: 1, blockFrames: 512)
+            #expect(model.isFinite && measured.isFinite && abs(model - measured) <= 0.01, "\(fixture.name): the model gives \(model) dB, the measurement \(measured) dB")
+            largest = max(largest, abs(model - measured))
+            let onAccelerate = try PrecisionMeasurement.deviation(of: realised, accelerated: true, channelCount: 1, blockFrames: 512)
+            accelerated = max(accelerated, abs(model - onAccelerate))
+        }
+        Measurements.shared.record("WP-428b single against double: the C loop's figure against an independent model of its kernels, largest difference, dB", largest, bound: 0.01)
+        Measurements.shared.record("WP-428b single against double: vDSP_biquad's figure against the model of the C loop, largest difference, dB (no bound: vDSP's arithmetic is not documented)", accelerated, bound: .infinity)
+    }
 }
 
 /// WP-430 (the part that needs the kernels) and WP-428b: the time responses of a report, by
@@ -288,6 +409,81 @@ private struct OutsideSystem: LTISystem {
     var gain: Double { 0.25 }
 }
 
+/// An identity element of an IIR system that witnesses where it is resolved: it counts the
+/// reads of its `zeroPoleGain(sampleRate:)`, and of them those on the main thread and those on
+/// the background executor (A-B6, GA-5, BL-4). Given a checkpoint's state, it sets it on every
+/// read: the work is cancelled once this element is resolved. What it witnesses is not part of
+/// the system, so every witness compares and hashes as equal to every other.
+private struct WitnessedElement: IIRSystemElement {
+    struct Counts {
+        var reads = 0
+        var onMainThread = 0
+        var onBackgroundExecutor = 0
+    }
+
+    let counts = Locked(Counts())
+    let cancelling: Locked<Bool>?
+
+    init(cancelling: Locked<Bool>? = nil) {
+        self.cancelling = cancelling
+    }
+
+    var reads: Int { counts.get().reads }
+    var readsOnMainThread: Int { counts.get().onMainThread }
+    var readsOnBackgroundExecutor: Int { counts.get().onBackgroundExecutor }
+
+    func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
+        let onMainThread = Thread.isMainThread, onBackgroundExecutor = BackgroundWork.isCurrent
+        counts.withLock { counts in
+            counts.reads += 1
+            if onMainThread { counts.onMainThread += 1 }
+            if onBackgroundExecutor { counts.onBackgroundExecutor += 1 }
+        }
+        cancelling?.set(true)
+        return ZeroPoleGain(zeros: [], poles: [], gain: 1, domain: .digital)
+    }
+
+    var dependsOnSampleRate: Bool { false }
+    static func == (lhs: WitnessedElement, rhs: WitnessedElement) -> Bool { true }
+    func hash(into hasher: inout Hasher) {}
+}
+
+/// The stock root finder, with the degree of every polynomial it is asked for noted (BL-4).
+/// Given a checkpoint's state, it sets it on every call. Every such finder compares and hashes
+/// as equal to every other.
+private struct CountingFinder: PolynomialRootFinder {
+    let degrees = Locked([Int]())
+    let cancelling: Locked<Bool>?
+
+    init(cancelling: Locked<Bool>? = nil) {
+        self.cancelling = cancelling
+    }
+
+    func roots(of polynomial: Polynomial) throws(DSPError) -> [Complex] {
+        degrees.withLock { $0.append(polynomial.degree) }
+        cancelling?.set(true)
+        return try CompanionQRRootFinder().roots(of: polynomial)
+    }
+
+    static func == (lhs: CountingFinder, rhs: CountingFinder) -> Bool { true }
+    func hash(into hasher: inout Hasher) {}
+}
+
+/// An FIR element of 600 taps, more than the root finder takes, that sets a checkpoint's
+/// state when its taps are read (BL-4).
+private struct CancellingTaps: FIRSystemElement {
+    let cancelling: Locked<Bool>
+
+    func taps(sampleRate: Double) throws(DSPError) -> [Double] {
+        cancelling.set(true)
+        return (0 ..< 600).map { 1 / Double($0 + 1) }
+    }
+
+    var dependsOnSampleRate: Bool { false }
+    static func == (lhs: CancellingTaps, rhs: CancellingTaps) -> Bool { true }
+    func hash(into hasher: inout Hasher) {}
+}
+
 /// WP-439. Asynchronous entry points for system analysis on `BackgroundWork` (BG-1).
 /// Acceptance: runs off the main thread; can be cancelled; the result is an immutable value.
 @Suite("System analysis: the asynchronous entry point (WP-439)")
@@ -353,8 +549,11 @@ struct SystemAnalysisAsyncTests {
         #expect(earlyFailure?.isCancelled == true, "\(String(describing: earlyFailure))")
         // Cancelled while it runs: eight notches whose poles lie within 10⁻⁷ of the unit
         // circle ring for longer than the 2²² samples the round-off figure sums at most, per
-        // section: seconds of work, stopped at a checkpoint between two of its steps (BG-3).
+        // section: seconds of work. A witness stands in front of the 16 elements, and the call
+        // is cancelled once the witness has been read: once the work has started (BG-3).
+        let witness = WitnessedElement()
         let slow = IIRSystem {
+            witness
             for index in 0 ..< 8 {
                 Zero(onUnitCircleAt: .hertz(1_000 + 500 * Double(index)))
                 Pole(radius: 0.9999999, frequency: .hertz(1_000 + 500 * Double(index)))
@@ -362,14 +561,20 @@ struct SystemAnalysisAsyncTests {
         }
         let started = Date()
         let late = Task { () async throws -> SystemAnalysis in try await slow.analysis(sampleRate: 48_000) }
-        try await Task.sleep(nanoseconds: 30_000_000)
+        var polls = 0
+        while witness.reads < 1, polls < 10_000_000 {
+            await Task.yield()
+            polls += 1
+        }
+        #expect(witness.reads >= 1, "the analysis had not started after \(polls) polls")
         late.cancel()
         let lateFailure = await failure(of: late)
         let elapsed = Date().timeIntervalSince(started)
-        Measurements.shared.record("WP-439 seconds from the call to `cancelled`, for an analysis cancelled 30 ms in", elapsed, bound: 5)
-        // That it ended as cancelled is the evidence that it stopped at a checkpoint: run to
-        // its end it would have returned its analysis. The time is recorded, not asserted, since
-        // a busy machine stretches it.
+        Measurements.shared.record("WP-439 seconds from the call to `cancelled`, for an analysis cancelled once it has started", elapsed, bound: 5)
+        // It ends as cancelled. That alone does not show a stop part-way, since the background
+        // executor checks once more when the work is done: the stop between two elements is
+        // shown by `aCancellationBetweenElementsStopsTheResolution`. The time is recorded, not
+        // asserted, since a busy machine stretches it.
         #expect(lateFailure?.isCancelled == true, "\(String(describing: lateFailure))")
         // The export is cancelled the same way.
         let report = try await system.analysis(sampleRate: 48_000)
@@ -381,6 +586,52 @@ struct SystemAnalysisAsyncTests {
         #expect(exportFailure?.isCancelled == true, "\(String(describing: exportFailure))")
         // Not cancelled, the same call returns.
         #expect(thrownError { _ = try SystemAnalysis.analyse(system, sampleRate: 48_000, checkpoint: nil) } == nil)
+    }
+
+    // MARK: BL-4: checkpoints between elements and between root findings
+
+    @Test func aCancellationBetweenElementsStopsTheResolution() {
+        let state = Locked(false)
+        let first = WitnessedElement(cancelling: state), second = WitnessedElement()
+        let system = IIRSystem { first; Pole(at: Complex(0.5)); second }
+        let error = thrownError { _ = try SystemAnalysis.analyse(system, sampleRate: 48_000, checkpoint: BackgroundWork.Checkpoint(state: state)) }
+        #expect(error?.isCancelled == true, "\(String(describing: error))")
+        #expect(first.reads == 1 && second.reads == 0, "read \(first.reads) and \(second.reads) times: the resolution stops at the next element")
+    }
+
+    @Test func eachElementIsResolvedOnceByAnAnalysis() throws {
+        let witnesses = [WitnessedElement(), WitnessedElement(), WitnessedElement()]
+        let system = IIRSystem { witnesses[0]; Zero(at: Complex(-1)); witnesses[1]; Pole(at: Complex(0.5)); witnesses[2] }
+        let report = try SystemAnalysis.analyse(system, sampleRate: 48_000)
+        #expect(report.sections?.sections.count == 1)
+        #expect(witnesses.map(\.reads) == [1, 1, 1], "the analysis pairs what it resolved, and resolves no element again")
+    }
+
+    @Test func theRootsOfADifferenceEquationAreFoundOnceEach() throws {
+        let finder = CountingFinder()
+        // A numerator of degree 0, three samples late, over a denominator of degree 3.
+        let equation = DifferenceEquation(b: [0, 0, 0, 1], a: [1, -0.5, 0.25, -0.125], rootFinder: finder)
+        let report = try SystemAnalysis.analyse(IIRSystem { equation }, sampleRate: 48_000)
+        #expect(finder.degrees.get() == [0, 3], "the finder was asked for the degrees \(finder.degrees.get())")
+        #expect(report.poles.count == 3 && report.rootConditions.largest != nil)
+    }
+
+    @Test func aFinderThatCancelsOnItsFirstCallStopsTheAnalysis() {
+        let state = Locked(false)
+        let finder = CountingFinder(cancelling: state)
+        let system = IIRSystem { DifferenceEquation(b: [1, 0.5], a: [1, -0.5, 0.25], rootFinder: finder) }
+        let error = thrownError { _ = try SystemAnalysis.analyse(system, sampleRate: 48_000, checkpoint: BackgroundWork.Checkpoint(state: state)) }
+        #expect(error?.isCancelled == true, "\(String(describing: error))")
+        #expect(finder.degrees.get() == [2], "the finder was asked for the degrees \(finder.degrees.get()): the poles are not found once the zeros were cancelled")
+    }
+
+    @Test func aLongFIRElementCancelledInItsTapsIsCancelled() {
+        let state = Locked(false)
+        let system = FIRSystem { CancellingTaps(cancelling: state) }
+        let error = thrownError { _ = try SystemAnalysis.analyse(system, sampleRate: 48_000, checkpoint: BackgroundWork.Checkpoint(state: state)) }
+        #expect(error?.isCancelled == true, "\(String(describing: error)): not the root finder's limit of degree 512")
+        // Not cancelled, the same system is refused by the root finder's limit.
+        #expect(thrownError { _ = try SystemAnalysis.analyse(system, sampleRate: 48_000) }?.isUnsupportedConfiguration == true)
     }
 }
 
@@ -641,5 +892,21 @@ struct SystemAnalysisExportTests {
         let unstable = try await IIRSystem { Pole(radius: 1.01, frequency: .hertz(1_000)) }.analysis(sampleRate: 48_000).matlabScript()
         #expect(unstable.hasPrefix("% ZTronDSP system analysis: a digital system of order 2, infinite impulse response, not stable.\n"))
         #expect(!unstable.contains("impulse = [") && !unstable.contains("stem(") && unstable.contains("subplot(2, 2, 1);") && unstable.contains("linspace"))
+    }
+
+    /// GA-5 (MAT-6, BG-1): the export runs its work on the background executor, whatever the
+    /// context of the call. A witness in the system is resolved again when the export runs
+    /// the time responses, and is never read on the main thread.
+    @Test @MainActor func theExportRunsOffTheMainThreadOnTheBackgroundExecutor() async throws {
+        let witness = WitnessedElement()
+        let system = IIRSystem { witness; Zero(onUnitCircleAt: .hertz(1_000)); Pole(radius: 0.95, frequency: .hertz(1_000)) }
+        let report = try await system.analysis(sampleRate: 48_000)
+        let analysed = witness.reads
+        let script = try await report.matlabScript()
+        let exported = witness.reads - analysed
+        #expect(script.contains("impulse = [") && Thread.isMainThread)
+        #expect(exported >= 1, "the export did not resolve the system to run its time responses")
+        #expect(witness.readsOnMainThread == 0, "\(witness.readsOnMainThread) of \(witness.reads) reads on the main thread")
+        #expect(witness.readsOnBackgroundExecutor == witness.reads, "\(witness.readsOnBackgroundExecutor) of \(witness.reads) reads on the background executor")
     }
 }

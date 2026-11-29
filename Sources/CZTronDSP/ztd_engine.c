@@ -87,6 +87,9 @@ static void ztd_gain_cascade_command(void *state, const ztd_command_t *command) 
     const uint32_t count = command->count < cascade->count ? command->count : cascade->count;
     for (uint32_t index = 0; index < count; index++) {
         ztd_gain_stage_t *stage = &cascade->stages[index];
+        /* A factor the command leaves as it is keeps its ramp: unfused, its gain would be sent
+           nothing (F1). */
+        if (values[index] == stage->target) continue;
         stage->target = values[index];
         if (cascade->ramp_frames == 0 || stage->target == stage->current) {
             stage->current = stage->target;

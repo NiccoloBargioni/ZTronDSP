@@ -1004,6 +1004,7 @@ swift.method           HistoryBuffer.append(_:) : func append(_ sample: Float)
 swift.method           HistoryBuffer.append(_:count:) : func append(_ samples: UnsafePointer<Float>, count sampleCount: Int)
 swift.method           HistoryBuffer.latest(_:) : func latest(_ length: Int) -> UnsafePointer<Float>
 swift.method           HistoryBuffer.reset() : func reset()
+swift.method           LoweringContext.addLatency(_:) : mutating func addLatency(_ seconds: TimeInterval) throws(DSPError)
 swift.method           LoweringContext.emit(_:) : mutating func emit(_ spec: KernelSpec)
 swift.method           LoweringContext.implementation(for:size:) : func implementation(for primitive: Primitive, size: Int) -> Implementation
 swift.method           LoweringContext.invalid(_:_:) : func invalid(_ parameter: String, _ reason: String) -> DSPError

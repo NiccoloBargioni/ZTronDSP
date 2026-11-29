@@ -75,6 +75,31 @@ enum LeastSquaresFIR {
             throw .invalidParameter(stage: .none, parameter: "weights", reason: "at least one band needs a positive weight")
         }
 
+        let (matrix, right, order) = normalEquations(length: length, bands: bands)
+
+        var coefficients: [Double]
+        var usedFallback = false
+        var reciprocal: Double?
+        let cholesky = solver == .singularValuesOnly ? nil : try LAPACK.solvePositiveDefinite(matrix, order: order, rightHandSide: right)
+        reciprocal = cholesky?.reciprocalCondition
+        if let cholesky, solver == .choleskyOnly || cholesky.reciprocalCondition >= reciprocalConditionFloor {
+            coefficients = cholesky.solution
+        } else {
+            guard solver != .choleskyOnly else {
+                throw .numericalFailure(routine: "dposv", info: 1)
+            }
+            coefficients = try LAPACK.leastSquaresBySVD(matrix, rows: order, columns: order, rightHandSide: right).solution
+            usedFallback = true
+        }
+        guard coefficients.allSatisfy(\.isFinite) else {
+            throw .numericalFailure(routine: usedFallback ? "dgelsd" : "dposv", info: 0)
+        }
+        return Fit(taps: taps(fromCosineSeries: coefficients, length: length), usedFallback: usedFallback, reciprocalCondition: reciprocal)
+    }
+
+    /// The normal equations of the fit, column by column, for bands `design` has checked: the
+    /// matrix of `order × order` values and its right-hand side, `order = (length − 1) / 2 + 1`.
+    static func normalEquations(length: Int, bands: [Band]) -> (matrix: [Double], rightHandSide: [Double], order: Int) {
         let half = (length - 1) / 2
         let order = half + 1
 
@@ -116,25 +141,13 @@ enum LeastSquaresFIR {
             }
             right[n] = value
         }
+        return (matrix, right, order)
+    }
 
-        var coefficients: [Double]
-        var usedFallback = false
-        var reciprocal: Double?
-        let cholesky = solver == .singularValuesOnly ? nil : try LAPACK.solvePositiveDefinite(matrix, order: order, rightHandSide: right)
-        reciprocal = cholesky?.reciprocalCondition
-        if let cholesky, solver == .choleskyOnly || cholesky.reciprocalCondition >= reciprocalConditionFloor {
-            coefficients = cholesky.solution
-        } else {
-            guard solver != .choleskyOnly else {
-                throw .numericalFailure(routine: "dposv", info: 1)
-            }
-            coefficients = try LAPACK.leastSquaresBySVD(matrix, rows: order, columns: order, rightHandSide: right).solution
-            usedFallback = true
-        }
-        guard coefficients.allSatisfy(\.isFinite) else {
-            throw .numericalFailure(routine: usedFallback ? "dgelsd" : "dposv", info: 0)
-        }
-
+    /// The taps of a type I filter from the coefficients of its cosine series.
+    static func taps(fromCosineSeries coefficients: [Double], length: Int) -> [Double] {
+        let half = (length - 1) / 2
+        let order = half + 1
         // The cosine series as symmetric taps: a[half] … a[1], 2·a[0], a[1] … a[half].
         var taps = [Double](repeating: 0, count: length)
         taps[half] = 2 * coefficients[0]
@@ -142,7 +155,7 @@ enum LeastSquaresFIR {
             taps[half - k] = coefficients[k]
             taps[half + k] = coefficients[k]
         }
-        return Fit(taps: taps, usedFallback: usedFallback, reciprocalCondition: reciprocal)
+        return taps
     }
 
     enum Solver: Hashable, Sendable {

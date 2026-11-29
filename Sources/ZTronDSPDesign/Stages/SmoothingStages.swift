@@ -93,6 +93,11 @@ public struct SavitzkyGolay: SequenceStage {
 /// The stage runs on any sampled sequence and keeps its domain; it adds no latency. Its
 /// values are structure: a change of `alpha` or `beta` starts a new tracker.
 ///
+/// A tracker is stable for 0 < alpha < 2 and 0 ≤ beta < 4 − 2·alpha, the gains taken in single
+/// precision as its kernel takes them; with beta = 0 its velocity is constant. Its settling
+/// time is that of its slowest pole (the biquads' rule, 100 dB): a plan runs it unheard for
+/// that long, at most one second, when it is switched on or exchanged in (ACT-7, SWAP-2).
+///
 /// An immutable value, usable on any thread; `lower(_:)` runs on the control context and may
 /// allocate.
 public struct AlphaBeta: SequenceStage {
@@ -142,15 +147,37 @@ public struct AlphaBeta: SequenceStage {
 
     /// Emits the tracker. Control context.
     ///
-    /// - Throws: `DSPError.invalidParameter` for a value that is not finite in single
-    ///   precision.
+    /// - Throws: `DSPError.invalidParameter` naming a value that is not finite in single
+    ///   precision; naming `alpha` outside 0 < alpha < 2, and `beta` outside
+    ///   0 ≤ beta < 4 − 2·alpha.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
-        let values = [("alpha", alpha), ("beta", beta), ("initialPosition", initialPosition), ("initialVelocity", initialVelocity)]
-        for (name, value) in values {
-            guard Float(value).isFinite else { throw context.invalid(name, "\(value) is not a finite number in single precision") }
-        }
+        try Self.validate(alpha: alpha, beta: beta, initialPosition: initialPosition, initialVelocity: initialVelocity, at: context.path)
         context.emit(.alphaBeta(alpha: Float(alpha), beta: Float(beta), initialPosition: Float(initialPosition),
                                 initialVelocity: Float(initialVelocity), outputVelocity: output == .velocity))
+    }
+}
+
+extension AlphaBeta {
+    /// Refuses what is no stable tracker (ACT-7, NUM-1): each value finite in single precision;
+    /// then, on the values in single precision as the kernel takes them, 0 < alpha < 2 and
+    /// 0 ≤ beta < 4 − 2·alpha, the stability triangle of z² − (2 − alpha − beta)·z + (1 − alpha),
+    /// with beta = 0 admitted: its pole at 1 is a constant velocity. Control context; it
+    /// allocates only the error it throws.
+    static func validate(
+        alpha: Double, beta: Double, initialPosition: Double, initialVelocity: Double, at path: StagePath
+    ) throws(DSPError) {
+        for (name, value) in [("alpha", alpha), ("beta", beta), ("initialPosition", initialPosition), ("initialVelocity", initialVelocity)] {
+            guard Float(value).isFinite else {
+                throw .invalidParameter(stage: path, parameter: name, reason: "\(value) is not a finite number in single precision")
+            }
+        }
+        let a = Double(Float(alpha)), b = Double(Float(beta))
+        guard a > 0, a < 2 else {
+            throw .invalidParameter(stage: path, parameter: "alpha", reason: "a tracker is stable for 0 < alpha < 2, not \(alpha)")
+        }
+        guard b >= 0, b < 4 - 2 * a else {
+            throw .invalidParameter(stage: path, parameter: "beta", reason: "with alpha \(alpha) a tracker is stable for 0 ≤ beta < \(4 - 2 * a), not \(beta)")
+        }
     }
 }
 
@@ -161,6 +188,11 @@ extension DSP {
     /// takes them, so that the two agree to rounding. Runs where it is called and allocates:
     /// not for the analysis thread.
     ///
+    /// A tracker is stable for 0 < alpha < 2 and 0 ≤ beta < 4 − 2·alpha, as the stage's is. Its
+    /// settling time is that of its slowest pole (the biquads' rule, 100 dB): a plan runs the
+    /// stage unheard for that long, at most one second, when it is switched on or exchanged in
+    /// (ACT-7, SWAP-2).
+    ///
     /// - Parameters:
     ///   - samples: The signal to follow.
     ///   - alpha: The share of the prediction error that corrects the position.
@@ -169,8 +201,9 @@ extension DSP {
     ///   - initialPosition: The position the tracker starts from; 0 by default.
     ///   - initialVelocity: The velocity the tracker starts from; 0 by default.
     ///   - output: `.position`, the default, or `.velocity`.
-    /// - Throws: `DSPError.invalidParameter` for a time step that is not positive and finite,
-    ///   and for a value that is not finite.
+    /// - Throws: `DSPError.invalidParameter` for a time step that is not positive and finite;
+    ///   naming a value that is not finite in single precision; naming `alpha` outside
+    ///   0 < alpha < 2, and `beta` outside 0 ≤ beta < 4 − 2·alpha.
     public static func alphaBeta(
         _ samples: [Float], alpha: Double, beta: Double, timeStep: Double, initialPosition: Double = 0,
         initialVelocity: Double = 0, output: AlphaBeta.Output = .position
@@ -179,11 +212,9 @@ extension DSP {
         guard step.isFinite, step > 0 else {
             throw .invalidParameter(stage: .none, parameter: "timeStep", reason: "the time between two samples is positive and finite, not \(timeStep) s")
         }
+        try AlphaBeta.validate(alpha: alpha, beta: beta, initialPosition: initialPosition, initialVelocity: initialVelocity, at: .none)
         let gainOfPosition = Double(Float(alpha)), gainOfVelocity = Double(Float(beta))
         var position = Double(Float(initialPosition)), velocity = Double(Float(initialVelocity))
-        guard gainOfPosition.isFinite, gainOfVelocity.isFinite, position.isFinite, velocity.isFinite else {
-            throw .invalidParameter(stage: .none, parameter: "alpha", reason: "the values of a tracker must be finite")
-        }
         var result = [Float](repeating: 0, count: samples.count)
         for (index, sample) in samples.enumerated() {
             let residual = Double(sample) - (position + step * velocity)

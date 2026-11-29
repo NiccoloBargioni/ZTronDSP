@@ -250,6 +250,51 @@ struct FilterStageTests {
         }
     }
 
+    /// A-B4: REAL-4 as the engine's table reads every crossover. An FIR of fewer taps than the
+    /// crossover length runs directly; one of the crossover length, 256 taps, and longer runs
+    /// partitioned. A pin of the documentation of `Filter`, `Convolve` and `FIRSystem` (CR-038
+    /// item 5).
+    @Test func anFIRRunsDirectlyBelowTheCrossoverAndPartitionedFromIt() {
+        let table = CrossoverTable.shipped
+        #expect(table.firPartitioned == 256)
+        #expect(table.implementation(for: .fir, size: 255) == .native)
+        #expect(table.implementation(for: .fir, size: 256) == .accelerate)
+    }
+
+    /// A-B2 (WP-433; CR-018 item 2): how far a Butterworth high-pass of order 8 at 20 Hz and
+    /// 44.1 kHz, forced to `.single`, measures from its analysis, with the helpers of WP-432a's
+    /// 0.1 dB test, wherever the analysis is above −60 dB, at three sets of frequencies: sixty
+    /// bins from 5 Hz, which take in the band below the corner; sixty in WP-432a's band, 40 Hz
+    /// to 22 kHz; and Verifier A's 1 025 from 0 to the Nyquist frequency, 21.5 Hz apart, through
+    /// 16 384 samples. Each figure is recorded with no bound: `.single` is forced against the
+    /// analysis' advice, and the figures are the ones CR-018 item 2 quotes. In double precision
+    /// the same measurement meets the 0.1 dB at each set.
+    @Test func aForcedSingleHighPassAtTwentyHertzIsMeasuredAgainstItsAnalysis() throws {
+        let rate = 44_100.0
+        let design = try IIRDesign(.butterworth, .highPass(cutoff: 20), order: 8, domain: .digital(sampleRate: rate))
+        #expect(try design.secondOrderSections.recommendedPrecision() == .double)
+        let pipeline = Pipeline { HighPass(.butterworth, cutoff: .hertz(20), order: 8) }
+        func bins(from low: Double, count: Int) -> [Double] {
+            (0 ..< 60).map { index -> Double in
+                let wanted = low * pow(22_000 / low, Double(index) / 59)
+                return (wanted / rate * Double(count)).rounded() * rate / Double(count)
+            }
+        }
+        let sets: [(name: String, frequencies: [Double], count: Int)] = [
+            ("from 5 Hz", bins(from: 5, count: 131_072), 131_072),
+            ("40 Hz to 22 kHz", bins(from: 40, count: 131_072), 131_072),
+            ("Verifier A's 1 025 frequencies", (0 ... 1_024).map { Double($0) * rate / 2_048 }, 16_384)]
+        for set in sets {
+            let analysed = try design.zeroPoleGain.magnitudeResponse(at: angular(set.frequencies, sampleRate: rate), in: .decibels(floor: -400))
+            let single = try measuredResponse(of: pipeline.environment(\.biquadPrecision, .single), at: set.frequencies, sampleRate: rate, count: set.count)
+            let deviation = expectResponse(single, matches: analysed, within: .infinity, "order 8 at 20 Hz, forced single precision, \(set.name)")
+            Measurements.shared.record("A-B2: Butterworth high-pass, order 8, 20 Hz, 44.1 kHz, forced .single against the analysis, \(set.name), dB", deviation, bound: .infinity)
+            let double = try measuredResponse(of: pipeline.environment(\.biquadPrecision, .double), at: set.frequencies, sampleRate: rate, count: set.count)
+            let exact = expectResponse(double, matches: analysed, "order 8 at 20 Hz, double precision, \(set.name)")
+            Measurements.shared.record("A-B2: the same high-pass in double precision against the analysis, dB", exact, bound: 0.1)
+        }
+    }
+
     @Test func theLatencyOfALinearPhaseFilterIsReported() async throws {
         // REAL-5: (K − 1) / 2 samples, in the environment downstream and in the session's.
         let pipeline = Pipeline {
@@ -270,9 +315,46 @@ struct FilterStageTests {
         // first stage peaks at its latency.
         let impulse = try Pipeline { LowPass(.windowedSinc(), cutoff: .hertz(4_000), length: 255) }.process(TestSignal.impulse(count: 512), format: format)
         #expect(impulse.firstIndex(of: impulse.max() ?? 0) == 127)
-        // An even length has a delay of half a sample more than its latency says: K = 100 reports 49.
-        let even = try outputEnvironment(Pipeline { LowPass(.windowedSinc(), cutoff: .hertz(4_000), length: 100) }).latency
-        #expect(even == 49.0 / 48_000)
+        // Every length, even or odd, below the crossover and above it (fix cycle 1 of M4b, D1;
+        // CR-038 item 2): the environment behind the stage states (K − 1) / 2 samples, a half
+        // more than a whole number for an even K, and a stage behind reads it; the kernel counts
+        // the whole samples. The figure is the group delay of a symmetric filter, the centroid of
+        // its taps; below the crossover the direct path gives the taps as the impulse response.
+        var lengths: [(Int, Pipeline<Samples, Samples>)] = []
+        for length in [2, 300] {
+            let taps = (0 ..< length).map { Double(1 + min($0, length - 1 - $0)) }
+            lengths.append((length, Pipeline { Filter(FIRSystem { Taps(taps) }) }))
+        }
+        for length in [100, 256, 101, 255, 1_001] {
+            lengths.append((length, Pipeline { LowPass(.windowedSinc(), cutoff: .hertz(4_000), length: length) }))
+        }
+        for (length, stage) in lengths {
+            let exact = Double(length - 1) / 2
+            expectClose(try outputEnvironment(stage).latency, exact / 48_000, .absolute(1e-15), "K = \(length): the environment behind the stage")
+            let read = StateBox(-1.0)
+            _ = try outputEnvironment(Pipeline { stage; EnvironmentReader { environment in Self.noting(environment.latency, in: read) } })
+            expectClose(read.value, exact / 48_000, .absolute(1e-15), "K = \(length): what a stage behind reads")
+            guard case .fir(let taps, let latency)? = try loweredKernels(stage).first else { Issue.record("K = \(length): an FIR kernel was due"); continue }
+            #expect(taps.count == length && latency == (length - 1) / 2, "K = \(length): the kernel counts the whole samples, \(latency)")
+            expectClose(Self.centroid(of: taps), exact, .absolute(1e-9), "K = \(length): the centroid of the taps")
+            if length < 256 {
+                let impulse = try stage.process(TestSignal.impulse(count: length + 64), format: format)
+                expectClose(Self.centroid(of: impulse), exact, .absolute(1e-9), "K = \(length): the centroid of the impulse response")
+            }
+        }
+    }
+
+    /// Notes `latency` in `box` and stands for no stage: what an `EnvironmentReader` behind a
+    /// stage reads.
+    private static func noting(_ latency: TimeInterval, in box: StateBox<Double>) -> Gain {
+        box.value = latency
+        return Gain(.unity)
+    }
+
+    /// Σ n·h[n] / Σ h[n]: the group delay of a symmetric filter, in samples.
+    private static func centroid(of taps: [Float]) -> Double {
+        let weighted = taps.enumerated().reduce(0.0) { $0 + Double($1.offset) * Double($1.element) }
+        return weighted / taps.reduce(0.0) { $0 + Double($1) }
     }
 
     @Test func offlineOutputEqualsTheConvolutionWithTheDesign() throws {
@@ -370,6 +452,28 @@ struct FilterStageTests {
         let off = Click.measure(probe.samples, change: (64 * 40) ..< (64 * 50), settle: 64)
         let back = Click.measure(probe.samples, change: (64 * 80) ..< (64 * 92), settle: 64)
         #expect(off.passes && back.passes, "CLICK-1 off: \(off); on: \(back)")
+        session.detach()
+    }
+
+    /// ACT-8, CR-038 item 2 (fix cycle 1 of M4b, D1): an even-length filter delays by a half
+    /// sample more than a whole number. The session's environment states the exact figure,
+    /// before the switch and after it; bypassed, the signal passes delayed by the whole samples
+    /// its kernel counts. A pin of the rule: one switched kernel is bypassed through its own
+    /// latency.
+    @Test func aSwitchedEvenFilterIsBypassedThroughItsWholeSamples() async throws {
+        let rig = StageRig(blockSize: 64)
+        let on = StateBox(true)
+        let system = FIRSystem { LowPass(.windowedSinc(), cutoff: .hertz(4_000), length: 64) }
+        let (session, probe) = try await rig.run(Pipeline { Filter(system, isActive: on.binding) })
+        expectClose(session.environment.latency, 31.5 / 48_000, .absolute(1e-15), "a half sample more than 31")
+        let sine = Click.probeSignal(count: 64 * 120)
+        rig.feed(Array(sine[..<(64 * 40)]))
+        on.value = false
+        await session.syncBindings()
+        rig.feed(Array(sine[(64 * 40) ..< (64 * 80)]))
+        expectClose(session.environment.latency, 31.5 / 48_000, .absolute(1e-15), "switching never changes the session's latency")
+        #expect(Array(probe.samples[(64 * 60) ..< (64 * 80)]) == Array(sine[(64 * 60 - 31) ..< (64 * 80 - 31)]),
+                "bypassed: the input, 31 samples late, bit for bit")
         session.detach()
     }
 

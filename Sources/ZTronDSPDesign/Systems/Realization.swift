@@ -61,9 +61,9 @@ extension SecondOrderSections {
     /// is run through the single-precision kernel (`vDSP_biquad`) and through the
     /// double-precision one, on an impulse and on seeded noise of 4 096 samples each, in
     /// blocks of 512; the result is the larger of the two deviations, in decibels relative to
-    /// the peak of the double-precision output, and never below −160 dB. It is `.infinity`
-    /// when an output is not a finite number: a cascade whose gain exceeds what single
-    /// precision carries.
+    /// the peak of the double-precision output, and never below −160 dB. It is the largest
+    /// finite number, `Double.greatestFiniteMagnitude`, when an output is not a finite number:
+    /// a cascade whose gain exceeds what single precision carries.
     ///
     /// Creates two kernels and runs them: control or background context.
     ///
@@ -94,12 +94,14 @@ extension SecondOrderSections {
     ///     place. In `lower(_:)`:
     ///     `context.implementation(for: .biquadKernel, size: context.maximumBlockFrames) == .accelerate`.
     ///     Otherwise the single path is the C loop, which rounds differently.
-    ///   - channelCount: channels of the signal there, `context.channelCount`. From three
-    ///     channels up an accelerated cascade runs on one setup for all channels
-    ///     (`vDSP_biquadm`), another routine than the one for one or two.
+    ///   - channelCount: channels of the signal there, `context.channelCount`: 1 …
+    ///     `UInt32.max`, as a signal has. From three channels up an accelerated cascade runs
+    ///     on one setup for all channels (`vDSP_biquadm`), another routine than the one for
+    ///     one or two.
     ///   - blockFrames: frames per block there, `context.maximumBlockFrames`; taken as
     ///     1 … 4 096.
-    /// - Throws: as ``singleVersusDoubleDeviation()``.
+    /// - Throws: as ``singleVersusDoubleDeviation()``, and `DSPError.invalidParameter` naming
+    ///   `channelCount` for a count outside 1 … `UInt32.max`.
     public func singleVersusDoubleDeviation(accelerated: Bool, channelCount: Int, blockFrames: Int) throws(DSPError) -> Double {
         guard domain == .digital else {
             throw .unsupportedConfiguration(reason: "only a digital cascade runs: an analog one has no single-precision realisation to measure")
@@ -117,6 +119,9 @@ extension SecondOrderSections {
     /// `.double` when ``singleVersusDoubleDeviation(accelerated:channelCount:blockFrames:)``
     /// exceeds −100 dB, `.single` otherwise. What a stock filter stage picks there for
     /// `.automatic`. Control or background context; allocates (it makes the measurement).
+    ///
+    /// - Throws: as ``singleVersusDoubleDeviation(accelerated:channelCount:blockFrames:)``:
+    ///   a channel count outside 1 … `UInt32.max` is refused as `channelCount`.
     public func recommendedPrecision(accelerated: Bool, channelCount: Int, blockFrames: Int) throws(DSPError) -> BiquadPrecision {
         PrecisionMeasurement.precision(
             for: try singleVersusDoubleDeviation(accelerated: accelerated, channelCount: channelCount, blockFrames: blockFrames))
@@ -163,15 +168,20 @@ enum PrecisionMeasurement {
     /// position and through the double-precision kernel, and returns the larger deviation
     /// over the two test signals in decibels relative to the peak of the double-precision
     /// output, clamped at −160 dB. An output that is not a finite number, in either
-    /// precision, is an infinite deviation: a coefficient or a sample then exceeds what single
-    /// precision carries, and the comparison of two such outputs says nothing.
+    /// precision, is the largest finite deviation, `Double.greatestFiniteMagnitude`: a
+    /// coefficient or a sample then exceeds what single precision carries, and the comparison
+    /// of two such outputs says nothing.
     ///
     /// - Parameters:
     ///   - accelerated: the single path is `vDSP_biquad` (or `vDSP_biquadm` from three
     ///     channels up, as the plan chooses); otherwise the C loop.
-    ///   - channelCount: channels of the signal at the stage's position.
+    ///   - channelCount: channels of the signal at the stage's position, 1 … `UInt32.max`;
+    ///     any other count is refused as `channelCount`.
     ///   - blockFrames: frames per block there; clamped to 1 … 4 096.
     static func deviation(of sections: [BiquadSection], accelerated: Bool, channelCount: Int, blockFrames: Int) throws(DSPError) -> Double {
+        guard channelCount >= 1, UInt32(exactly: channelCount) != nil else {
+            throw .invalidParameter(stage: .none, parameter: "channelCount", reason: "a signal has between 1 and \(UInt32.max) channels, not \(channelCount)")
+        }
         let coefficients = sections.flatMap(\.coefficients)
         guard !sections.isEmpty, coefficients.allSatisfy(\.isFinite) else {
             throw .invalidParameter(stage: .none, parameter: "sections", reason: "a cascade to measure has at least one section and finite coefficients")
@@ -224,7 +234,7 @@ enum PrecisionMeasurement {
             }
             if peak > 0 { worst = max(worst, difference / peak) }
         }
-        guard isFinite else { return .infinity }
+        guard isFinite else { return .greatestFiniteMagnitude }
         return DSP.decibels(fromAmplitude: worst)
     }
 }
@@ -245,10 +255,15 @@ enum FilterLowering {
         guard realised.allSatisfy({ $0.coefficients.allSatisfy(\.isFinite) }) else {
             throw context.invalid("sections", "a coefficient of the cascade is not a finite number")
         }
+        let normal = numeratorsAreNormalInSinglePrecision(realised)
         let precision: BiquadPrecision
         switch context.environment.biquadPrecision {
         case .single: precision = .single
         case .double: precision = .double
+        case .automatic where !normal:
+            // Single precision holds such a numerator, and the outputs it gives, only as
+            // subnormal numbers: a measurement on them says nothing about the cascade.
+            precision = .double
         case .automatic:
             let frames = context.maximumBlockFrames
             let accelerated = context.implementation(for: .biquadKernel, size: frames) == .accelerate
@@ -256,6 +271,9 @@ enum FilterLowering {
                 for: try PrecisionMeasurement.deviation(of: realised, accelerated: accelerated, channelCount: context.channelCount, blockFrames: frames))
         }
         if precision == .single {
+            guard normal else {
+                throw context.invalid("sections", "a numerator coefficient of the cascade is below what single precision holds as a normal number; run it in double precision: .environment(\\.biquadPrecision, .double), or leave the choice to .automatic")
+            }
             guard realised.allSatisfy({ $0.coefficients.allSatisfy { Float($0).isFinite } }) else {
                 throw context.invalid("sections", "a coefficient of the cascade exceeds single precision; run it in double precision: .environment(\\.biquadPrecision, .double), or leave the choice to .automatic")
             }
@@ -263,14 +281,28 @@ enum FilterLowering {
         context.emit(.biquad(sections: realised, precision: precision))
     }
 
+    /// True when the largest numerator coefficient of every section is zero or a normal number
+    /// in single precision. Infinity passes: the overflow guard of `emit(_:into:)` names it.
+    static func numeratorsAreNormalInSinglePrecision(_ sections: [BiquadSection]) -> Bool {
+        sections.allSatisfy { section in
+            let largest = max(abs(section.b0), abs(section.b1), abs(section.b2))
+            let narrowed = Float(largest)
+            return largest == 0 || (narrowed != 0 && !narrowed.isSubnormal)
+        }
+    }
+
     /// Emits an FIR filter: its taps in single precision, with the latency of a linear-phase
     /// filter (REAL-5). The plan runs it directly or as a partitioned convolution, by its
-    /// length (REAL-4).
+    /// length (REAL-4). An even-length linear-phase filter adds the half sample its kernel
+    /// cannot count (`LoweringContext.addLatency(_:)`).
     static func emit(taps: [Double], into context: inout LoweringContext) throws(DSPError) {
         let single = taps.map { Float($0) }
         guard !single.isEmpty, single.allSatisfy(\.isFinite) else {
             throw context.invalid("taps", "an FIR filter has at least one tap, and every tap is a finite number in single precision")
         }
-        context.emit(.fir(taps: single, latency: FIRMath.latency(of: taps)))
+        let frames = FIRMath.latency(of: taps)
+        context.emit(.fir(taps: single, latency: frames))
+        let fraction = FIRMath.delay(of: taps) - Double(frames)
+        if fraction > 0 { try context.addLatency(fraction / context.environment.sampleRate) }
     }
 }

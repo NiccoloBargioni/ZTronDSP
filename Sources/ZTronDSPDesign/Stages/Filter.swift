@@ -18,9 +18,12 @@ import ZTronDSPCore
 ///   environment's `biquadPrecision`, which by default is chosen by measurement (REAL-3). A
 ///   system with a pole on or outside the unit circle is rejected with
 ///   `DSPError.unstableDesign` (REAL-2). No latency.
-/// - An **FIR system** runs directly up to the crossover length of the engine's table and as
-///   a partitioned convolution above it (REAL-4). Its latency is that of a linear-phase
-///   filter, `(K − 1) / 2` samples, when its taps are symmetric or antisymmetric (REAL-5).
+/// - An **FIR system** runs directly below the crossover length of the engine's table, and as
+///   a partitioned convolution from it on (REAL-4). Its latency is that of a linear-phase
+///   filter, `(K − 1) / 2` samples, when its taps are symmetric or antisymmetric: a half
+///   sample more than a whole number for an even `K` (REAL-5). Switched by a bound
+///   activation, its unprocessed path is a delay line of the whole samples, `⌊(K − 1) / 2⌋`
+///   (ACT-8; CR-038 item 2).
 ///
 /// The stage runs on any sampled sequence and keeps its domain. `isActive:` switches the
 /// whole system: the elements of a system have no switch of their own (ACT-1). The

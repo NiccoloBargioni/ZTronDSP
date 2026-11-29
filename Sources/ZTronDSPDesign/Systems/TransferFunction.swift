@@ -149,6 +149,32 @@ public struct TransferFunction: LTISystem, Hashable, Sendable {
         }
     }
 
+    /// The zeros, the poles and their condition numbers, each polynomial's roots found once
+    /// (BL-4): the zeros (none for a numerator that is zero), a check of `checkpoint`, the
+    /// poles, a check, and the conditions of the roots found. The errors come in the order of
+    /// ``zeros`` then ``poles``; what the root finder refuses as `polynomial` is named
+    /// `numeratorName` for the numerator and `denominatorName` for the denominator, so that a
+    /// difference equation names its own lists. Control or background context; allocates.
+    func conditionedRoots(
+        checkpoint: BackgroundWork.Checkpoint?, numeratorName: String = "polynomial", denominatorName: String = "polynomial"
+    ) throws(DSPError) -> (zeros: [Complex], poles: [Complex], zeroConditions: [Double], poleConditions: [Double]) {
+        try requireDenominator()
+        let finder = try finder()
+        func roots(of polynomial: Polynomial, named name: String) throws(DSPError) -> [Complex] {
+            do throws(DSPError) {
+                return try finder.roots(of: polynomial)
+            } catch {
+                guard case .invalidParameter(let stage, "polynomial", let reason) = error else { throw error }
+                throw .invalidParameter(stage: stage, parameter: name, reason: reason)
+            }
+        }
+        let zeros = numerator.isZero ? [] : try roots(of: numerator, named: numeratorName)
+        try checkpoint?.check()
+        let poles = try roots(of: denominator, named: denominatorName)
+        try checkpoint?.check()
+        return (zeros, poles, zeros.map { numerator.rootCondition(at: $0) }, poles.map { denominator.rootCondition(at: $0) })
+    }
+
     /// The zero-pole-gain form, through the root finder. Control or background context;
     /// allocates.
     public func zeroPoleGain() throws(DSPError) -> ZeroPoleGain {

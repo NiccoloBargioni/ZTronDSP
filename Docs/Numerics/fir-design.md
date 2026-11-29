@@ -10,7 +10,7 @@ Search of §7.3, made afterwards with network access on 2026-11-15: see `currenc
 
 1. **Least squares.** The normal equations square the condition number of the fit. Where the bands cover the whole axis the matrix is close to diagonal. Where they leave part of the axis out (the `LeastSquares` element of an `FIRSystem` may), the cosines are no longer independent over what is left, and the matrix loses its rank in double precision.
 2. **Kaiser's estimate** is made for one transition band on its own. A band that comes within its own width of 0 Hz or of the Nyquist frequency has its mirror image beside it, and the two ripples add.
-3. **Symmetry.** The ideal response and the window are each symmetric only up to their last bit; a filter that is not symmetric to the bit is not exactly linear-phase, and its delay is not exactly `(K − 1)/2`.
+3. **Symmetry.** The ideal response and the window are each symmetric only up to their last bit; a filter that is not symmetric to the bit is not exactly linear-phase, and its delay is not exactly `(K − 1)/2`. An even length has a delay of a half sample more than a whole number: the environment states it, and the kernel counts the whole samples (CR-038 item 2).
 4. **The window.** Kaiser's I₀ grows like e^β/√β; a formula with alternating terms would cancel.
 
 ## Measured behaviour
@@ -35,9 +35,9 @@ Least squares with a gap, by how much of the axis is left out (hazard 1). `rcond
 | bands 0…0.1 and 0.3…0.5, 31 taps | 7.4e-18 | error over the bands 2.760e-9; largest tap 1 145 | fall-back; error 2.754e-9; largest tap 388 |
 | the same, 41 taps and longer | not positive definite | fails (`info` 1) | fall-back; error 6.6e-11 at 41 taps, 2.0e-17 at 101 |
 | stress fixture: 0…45 Hz stopped, 90…180 Hz passed at 48 kHz, 101 taps | not positive definite | fails (`info` 1) | fall-back; error 2.75e-5 |
-| golden `firls-gap-ill-conditioned` | below 1e-10 | not used | error over the bands within 1.4e-11 of the oracle's; response over the bands within 1.5e-8; taps within 9.9e-6 of the largest |
+| golden `firls-gap-ill-conditioned` | below 1e-10 | not used | error over the bands within 1.4e-11 of the oracle's (held to 1e-9, relative); response over the bands within 1.5e-8 (held to 1e-7); taps within 9.9e-6 of the largest (held to 1e-4; CR-038 item 1) |
 
-So a Cholesky factor of such a system either does not exist, or it returns one of many solutions that fit the bands equally well, with taps up to three times larger than they need be. The taps of an ill-conditioned fit are not determined to 1e-9 (in the golden fixture the fourth singular value stands at 2e-12 of the first, and SciPy's own fall-back resolves that direction differently); what is determined is the fit, and that is what the fall-back is held to.
+So a Cholesky factor of such a system either does not exist, or it returns one of many solutions that fit the bands equally well, with taps up to three times larger than they need be. The taps of an ill-conditioned fit are not determined to 1e-9 (in the golden fixture the fourth singular value stands at 2e-12 of the first, and SciPy's own fall-back resolves that direction differently); what is determined is the fit, and that is what the fall-back is held to (CR-038 item 1): the weighted error within 1e-9 relative of the oracle's, the response over the bands within 1e-7, and the taps, which the fit does not determine, within 1e-4 of the largest. One ulp more in one entry of the first column of the normal equations moves the taps by up to 4.7e-6 of the largest, and the fit by at most 1.7e-7 (response) and 1.4e-11 (weighted error, relative), while the fall-back keeps rank 4; for 4 of the 51 entries it takes rank 5 instead on the machine of fix cycle 1 of M4b, and the fit then moves by up to 4.3e-6 and 1.4e-7 (`anUlpOfTheNormalEquationsMovesTheTapsAndNotTheFit`).
 
 Windowed sinc at the edges of the band (hazards 2 and 3). The seven filters of `StressFixture.filtersNearZero` and `filtersNearNyquist`, each designed for 80 dB with a transition band as wide as the corner's distance from its end of the axis (103 to 96 363 taps):
 

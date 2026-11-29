@@ -17,8 +17,11 @@ import ZTronDSPCore
 /// `.octaves(b)` are met exactly on the digital axis: the quality factor of the prototype is
 /// adjusted until the distance between the two frequencies, which is known in closed form,
 /// is the one asked for. `.q(Q)` is the quality factor of the analog prototype itself, whose
-/// band is `f₀ / Q` wide. A band whose upper half-gain frequency would reach 0.49 of the
-/// sample rate is rejected.
+/// band is `f₀ / Q` wide. `.q(Q)` is not the Cookbook's α = sin ω₀ / 2Q of §6.3.5: near the
+/// Nyquist frequency the band is wider than the Cookbook's for the same Q (6 814 Hz against
+/// 3 277 Hz at 13 230 Hz, +12 dB, Q = 2, 44.1 kHz). Give the band as `.hertz` or `.octaves` to
+/// have it met on the digital axis (CR-038 item 4). A band whose upper half-gain frequency
+/// would reach 0.49 of the sample rate is rejected.
 ///
 /// A negative gain in decibels cuts, and the cut is the exact inverse of the boost: the
 /// numerator of a matched boost has its zeros inside the unit circle.

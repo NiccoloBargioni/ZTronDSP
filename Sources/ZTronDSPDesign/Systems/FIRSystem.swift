@@ -4,7 +4,7 @@ import ZTronDSPCore
 /// an app never names it. An immutable value, usable on any thread; the builder allocates it
 /// as it gathers.
 public struct FIRSystemContent: Hashable, Sendable {
-    let elements: [AnyStrategy]
+    let elements: [FIRElement]
 }
 
 /// The result builder behind `FIRSystem { … }`: one element per line (§6.3.7), with `if`,
@@ -16,7 +16,7 @@ public struct FIRSystemContent: Hashable, Sendable {
 public enum FIRSystemBuilder {
     /// An element. Usable on any thread.
     public static func buildExpression(_ element: some FIRSystemElement) -> FIRSystemContent {
-        FIRSystemContent(elements: [AnyStrategy(element)])
+        FIRSystemContent(elements: [FIRElement(element)])
     }
 
     /// Unavailable: it exists for its diagnostic, which names the elements an `FIRSystem` holds and
@@ -67,9 +67,12 @@ public enum FIRSystemBuilder {
 /// that is not at the origin, a ``Section`` or a ``DifferenceEquation`` with a recurrence on
 /// its output, an IIR form of a response stage.
 ///
-/// **How it runs.** Directly up to the crossover length of the engine's table, as a
-/// partitioned convolution above it (REAL-4). Its latency is `(K − 1) / 2` samples when its
-/// taps are symmetric or antisymmetric, the delay of a linear-phase filter (REAL-5).
+/// **How it runs.** Directly below the crossover length of the engine's table, and as a
+/// partitioned convolution from it on (REAL-4). Its latency is `(K − 1) / 2` samples when its
+/// taps are symmetric or antisymmetric, the delay of a linear-phase filter: a half sample more
+/// than a whole number for an even `K` (REAL-5). Switched by a bound activation, its
+/// unprocessed path is a delay line of the whole samples, `⌊(K − 1) / 2⌋` (ACT-8; CR-038
+/// item 2).
 ///
 /// **Sample rate, switching.** As for ``IIRSystem``: resolved against a rate when it is
 /// analysed or compiled, an `LTISystem` on its own only when no element depends on a rate,
@@ -78,7 +81,7 @@ public enum FIRSystemBuilder {
 /// An immutable value, usable on any thread. Resolving it is design maths: it allocates and
 /// belongs on a control or background context.
 public struct FIRSystem: LTISystem, FIRSystemElement {
-    let elements: [AnyStrategy]
+    let elements: [FIRElement]
 
     /// A system from a block of elements. Runs the block where it is called, on any thread, and
     /// allocates the elements.
@@ -86,7 +89,7 @@ public struct FIRSystem: LTISystem, FIRSystemElement {
         elements = content().elements
     }
 
-    init(elements: [AnyStrategy]) {
+    init(elements: [FIRElement]) {
         self.elements = elements
     }
 
@@ -111,9 +114,7 @@ public struct FIRSystem: LTISystem, FIRSystemElement {
         try IIRDesign.validate(sampleRate: sampleRate)
         var result = [1.0]
         for (index, boxed) in elements.enumerated() {
-            guard let element = boxed.value(as: (any FIRSystemElement).self) else {
-                throw .invalidParameter(stage: .none, parameter: "element \(index)", reason: "this value is not an element of an FIR system")
-            }
+            let element = boxed.base
             try SystemResolution.requireDefaultActivation(of: element, index: index)
             let part: [Double]
             do throws(DSPError) {
@@ -139,13 +140,13 @@ public struct FIRSystem: LTISystem, FIRSystemElement {
 
     /// True when an element depends on the sample rate. Usable on any thread.
     public var dependsOnSampleRate: Bool {
-        elements.contains { ($0.value(as: (any FIRSystemElement).self))?.dependsOnSampleRate ?? true }
+        elements.contains { $0.base.dependsOnSampleRate }
     }
 
     /// The continuous values of the elements, in order (ANI-2). Usable on any thread; it may
     /// allocate.
     public var parameters: [Double] {
-        elements.flatMap { ($0.value(as: (any FIRSystemElement).self))?.parameters ?? [] }
+        elements.flatMap { $0.base.parameters }
     }
 
     /// The system with the continuous values of its elements replaced. Usable on any thread; it may
@@ -153,19 +154,15 @@ public struct FIRSystem: LTISystem, FIRSystemElement {
     public func replacingParameters(_ values: ArraySlice<Double>) -> FIRSystem {
         guard values.count == parameters.count else { return self }
         var remaining = values
-        var replaced: [AnyStrategy] = []
+        var replaced: [FIRElement] = []
         for boxed in elements {
-            guard let element = boxed.value(as: (any FIRSystemElement).self) else {
-                replaced.append(boxed)
-                continue
-            }
-            func open<Element: FIRSystemElement>(_ element: Element) -> AnyStrategy {
+            func open<Element: FIRSystemElement>(_ element: Element) -> FIRElement {
                 let count = element.parameters.count
                 let own = remaining.prefix(count)
                 remaining = remaining.dropFirst(count)
-                return count == 0 ? boxed : AnyStrategy(element.replacingParameters(own))
+                return count == 0 ? boxed : FIRElement(element.replacingParameters(own))
             }
-            replaced.append(open(element))
+            replaced.append(open(boxed.base))
         }
         return FIRSystem(elements: replaced)
     }
@@ -236,8 +233,9 @@ struct FIRRoots {
     /// `H(z) = Σ h[k]·z⁻ᵏ = N(z) / z^{K−1}`: the zeros are the roots of the polynomial whose
     /// coefficients are the taps, highest power first, and there are `K − 1` poles at the
     /// origin. A zero and a pole at the origin cancel: the taps that are zero at the end of
-    /// the list add nothing but such a pair.
-    init(taps: [Double], rootFinder: some PolynomialRootFinder = .companionQR) throws(DSPError) {
+    /// the list add nothing but such a pair. `checkpoint` is asked after the roots and after
+    /// their conditions (BL-4).
+    init(taps: [Double], rootFinder: some PolynomialRootFinder = .companionQR, checkpoint: BackgroundWork.Checkpoint? = nil) throws(DSPError) {
         guard taps.contains(where: { $0 != 0 }) else {
             zeros = []
             poles = []
@@ -246,7 +244,9 @@ struct FIRRoots {
         }
         let polynomial = Polynomial(taps)
         var found = try rootFinder.roots(of: polynomial)
+        try checkpoint?.check()
         var conditions = found.map { polynomial.rootCondition(at: $0) }
+        try checkpoint?.check()
         var poleCount = taps.count - 1
         while poleCount > 0, let index = found.firstIndex(of: .zero) {
             found.remove(at: index)
@@ -271,10 +271,18 @@ extension FIRMath {
         return LTIAnalysis.masked(delays, by: responses)
     }
 
-    /// The delay a filter reports as its latency, in whole samples (REAL-5): the zeros in
-    /// front of its first tap, plus `(K − 1) / 2` for what follows when that is symmetric or
-    /// antisymmetric, rounded down for an even `K`. A filter that is not linear-phase has no
-    /// one delay and reports the zeros in front alone.
+    /// The delay of a filter in samples (REAL-5): the zeros in front of its first tap, plus
+    /// `(K − 1) / 2` for what follows when that is symmetric or antisymmetric, a half for an even
+    /// `K`. A filter that is not linear-phase has no one delay and reports the zeros in front
+    /// alone.
+    static func delay(of taps: [Double]) -> Double {
+        let core = trimmed(taps)
+        guard !core.taps.isEmpty else { return 0 }
+        return Double(core.leading) + (isLinearPhase(core.taps) ? Double(core.taps.count - 1) / 2 : 0)
+    }
+
+    /// The whole frames a kernel counts of ``delay(of:)``: the delay rounded down. The lowering
+    /// adds the half sample of an even `K` to the environment (`FilterLowering.emit(taps:into:)`).
     static func latency(of taps: [Double]) -> Int {
         let core = trimmed(taps)
         guard !core.taps.isEmpty else { return 0 }

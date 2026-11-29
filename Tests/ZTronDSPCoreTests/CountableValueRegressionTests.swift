@@ -191,9 +191,9 @@ struct CountableValueRegressionTests {
         for ramp in [day, .infinity, .nan] {
             let single = refusal { () throws(DSPError) in _ = try Pipeline { RampedGain(ramp: ramp) }.process(signal, format: format, blockSize: 64) }
             #expect(named(single) == "RampedGain[0].ramp", "a gain, ramp \(ramp): \(String(describing: single))")
-            // Two gains in a row are one kernel with the longer of their ramps (F1). A gain whose
-            // ramp cannot be counted stays by itself: it is refused under its own name, wherever
-            // it stands, and not under the name of the gain beside it.
+            // Two gains in a row are one kernel when their ramps are the same count of frames (F1).
+            // A gain whose ramp cannot be counted stays by itself: it is refused under its own
+            // name, wherever it stands, and not under the name of the gain beside it.
             let behind = refusal { () throws(DSPError) in
                 _ = try Pipeline { TestGain(2); RampedGain(ramp: ramp) }.process(signal, format: format, blockSize: 64)
             }
@@ -215,11 +215,18 @@ struct CountableValueRegressionTests {
         let hour = try Pipeline { RampedGain(ramp: 3_600) }.process(signal, format: format, blockSize: 64)
         let none = try Pipeline { RampedGain(ramp: -1) }.process(signal, format: format, blockSize: 64)
         #expect(hour == doubled && none == doubled)
-        // And gains that can be counted are one kernel as before, the one that has no ramp among them.
+        // And gains that can be counted are one kernel as before when their ramps are the same
+        // count of frames, the one that has no ramp among them (0 frames, as a ramp of 0 s);
+        // gains whose counts differ are a kernel each, since one ramp moves every factor of a
+        // cascade (F1; fix cycle 1 of M4b, D3).
+        let environment = DSPEnvironment(sampleRate: 48_000, channelCount: 1, blockSize: 64)
         let lowered = try PlanCompiler(crossovers: .shipped).lower(
-            Pipeline { TestGain(2); RampedGain(ramp: -1); RampedGain(ramp: 3_600) }.stages,
-            environment: DSPEnvironment(sampleRate: 48_000, channelCount: 1, blockSize: 64), blockSize: 64)
-        #expect(lowered.steps.count == 1, "three gains, one kernel: \(lowered.steps.count) steps")
+            Pipeline { RampedGain(ramp: -1); TestGain(2, ramp: 0); RampedGain(ramp: 3_600); RampedGain(ramp: 3_600) }.stages,
+            environment: environment, blockSize: 64)
+        #expect(lowered.steps.count == 2, "no ramp and no ramp, an hour and an hour: two kernels, \(lowered.steps.count) steps")
+        let apart = try PlanCompiler(crossovers: .shipped).lower(
+            Pipeline { TestGain(2); RampedGain(ramp: -1); RampedGain(ramp: 3_600) }.stages, environment: environment, blockSize: 64)
+        #expect(apart.steps.count == 3, "three gains of three ramps, three kernels: \(apart.steps.count) steps")
     }
 
     // MARK: The latency of a stock kernel, and the fade of its taps (StockKernels)

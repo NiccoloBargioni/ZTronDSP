@@ -63,6 +63,26 @@ public struct LoweringContext {
         runningMaximumFrames = LoweringContext.maximumFrames(after: spec, from: runningMaximumFrames)
     }
 
+    /// Adds latency that no emitted spec counts: the fraction of a frame of a stage whose kernel
+    /// counts whole frames, such as the half sample of an even-length linear-phase FIR (REAL-5).
+    /// The environment the stage reads afterwards, and the one behind the stage, include it. The
+    /// engine counts nothing of it: the delay line of a bypass (ACT-8), the pre-roll (ACT-7,
+    /// SWAP-2) and the plan's frames are the frames the kernels state. Control context, inside
+    /// `lower(_:)`; it allocates only the error it throws.
+    ///
+    /// - Throws: `DSPError.invalidParameter` naming `latency` for a time that is not finite or is
+    ///   negative.
+    public mutating func addLatency(_ seconds: TimeInterval) throws(DSPError) {
+        guard seconds.isFinite, seconds >= 0 else {
+            throw invalid("latency", "\(seconds) s is no latency: it must be a finite time of at least zero")
+        }
+        running = running.addingLatency(seconds)
+        addedLatency += seconds
+    }
+
+    /// What `addLatency(_:)` added: the compiler adds it to the environment behind the stage.
+    private(set) var addedLatency: TimeInterval = 0
+
     /// An `invalidParameter` error for this stage.
     public func invalid(_ parameter: String, _ reason: String) -> DSPError {
         .invalidParameter(stage: path, parameter: parameter, reason: reason)

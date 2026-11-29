@@ -163,6 +163,11 @@ public struct EqualizerDesign: Hashable, Sendable {
             }
             alpha = sin(angle) / (2 * q)
         }
+        // A positive slope or quality factor this small makes α, and every coefficient with it,
+        // larger than a double holds: the refusal names the slope, not the cascade it would give.
+        guard alpha.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "slope", reason: "\(slope) is too small: the shelf's α, and its coefficients with it, would be beyond the range of a double")
+        }
         let edge = 2 * amplitude.squareRoot() * alpha
         // The high shelf is the low shelf with the sign of every cosine term reversed.
         let sign: Double = high ? -1 : 1
@@ -173,6 +178,11 @@ public struct EqualizerDesign: Hashable, Sendable {
         let a1 = -sign * 2 * ((amplitude - 1) + sign * (amplitude + 1) * cosine)
         let a2 = (amplitude + 1) + sign * (amplitude - 1) * cosine - edge
         let section = SecondOrderSections.Section(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
+        // A finite gain can still give coefficients beyond the range of a double: they grow with
+        // the square of its square root. The refusal names the gain, not the cascade.
+        guard section.coefficients.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "gain", reason: "a shelf with a gain of \(gain) and \(slope) has a coefficient beyond the range of a double, \(section.coefficients): a smaller gain fits")
+        }
         let sections = SecondOrderSections(sections: [section])
         return EqualizerDesign(zeroPoleGain: try sections.zeroPoleGain(), secondOrderSections: sections)
     }

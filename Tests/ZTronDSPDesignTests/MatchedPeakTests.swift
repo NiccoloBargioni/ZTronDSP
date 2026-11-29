@@ -190,6 +190,39 @@ struct MatchedPeakTests {
         }
     }
 
+    /// A-B3: `.q(Q)` is the quality factor of the analog prototype, not the Cookbook's
+    /// α = sin ω₀ / 2Q of §6.3.5, and near the Nyquist frequency the two bands differ. Each is
+    /// measured as every equaliser's band is, between the two frequencies at which the gain is
+    /// half the requested gain in decibels, found by bisection from the centre outwards. A pin
+    /// of the documentation of `MatchedPeak` and `MatchedPeakDesign` (CR-038 item 4).
+    @Test func aBandGivenAsQIsWiderThanTheCookbooksNearNyquist() throws {
+        let rate = 44_100.0, centre = 13_230.0, gain = 12.0
+        let matched = try MatchedPeakDesign(center: centre, gain: .decibels(gain), bandwidth: .q(2), sampleRate: rate).zeroPoleGain
+        let cookbook = try EqualizerDesign.bandBoost(center: centre, gain: .decibels(gain), bandwidth: .q(2), sampleRate: rate).zeroPoleGain
+        let angle = 2 * Double.pi * centre / rate
+        /// The distance in hertz between the two half-gain frequencies of `system`.
+        func width(of system: ZeroPoleGain) throws -> Double {
+            func edge(towards end: Double) throws -> Double {
+                var inside = angle, outside = end
+                for _ in 0 ..< 200 {
+                    let middle = (inside + outside) / 2
+                    if middle == inside || middle == outside { break }
+                    let level = try system.magnitudeResponse(at: [middle], in: .decibels)[0]
+                    if level > gain / 2 { inside = middle } else { outside = middle }
+                }
+                return (inside + outside) / 2
+            }
+            let lower = try edge(towards: 0), upper = try edge(towards: .pi)
+            #expect(try system.magnitudeResponse(at: [.pi], in: .decibels)[0] < gain / 2, "the gain falls below half before the Nyquist frequency")
+            return (upper - lower) * rate / (2 * .pi)
+        }
+        let matchedWidth = try width(of: matched), cookbookWidth = try width(of: cookbook)
+        Measurements.shared.record("WP-422 A-B3: half-gain width of the matched peak, 13 230 Hz, +12 dB, .q(2), 44.1 kHz, Hz", matchedWidth, bound: .infinity)
+        Measurements.shared.record("WP-422 A-B3: half-gain width of the Cookbook's peak, 13 230 Hz, +12 dB, .q(2), 44.1 kHz, Hz", cookbookWidth, bound: .infinity)
+        #expect(abs(matchedWidth - 6_814) <= 1, "the matched band is \(matchedWidth) Hz wide")
+        #expect(abs(cookbookWidth - 3_277) <= 1, "the Cookbook's band is \(cookbookWidth) Hz wide")
+    }
+
     // MARK: Property 4
 
     @Test func property4TheMagnitudeIsMonotonicOnEachSideOfTheCentre() throws {
@@ -347,5 +380,97 @@ struct MatchedPeakTests {
             == MatchedPeakDesign(center: 1_000, gain: .decibels(6), bandwidth: .q(2), sampleRate: 48_000))
         #expect(try MatchedPeakDesign(center: 1_000, gain: .decibels(6), bandwidth: .q(2), sampleRate: 48_000)
             != MatchedPeakDesign(center: 1_000, gain: .decibels(6), bandwidth: .q(2), sampleRate: 44_100))
+    }
+
+    // MARK: B-4 (fix cycle 1 of M4b, D6): every refusal, and the real-pole branch of the fit
+
+    /// Every refusal of a bandwidth names it, with its reason. At 20 Hz, +0.5 dB and 48 kHz: three
+    /// bands for which no matched section exists (no fit for the prototype's own quality; no fit
+    /// for the quality the search ends on; a width no quality gives, in a band that stays below the
+    /// limit), and three that make a quality factor that is not finite or is zero.
+    @Test func everyRefusalNamesTheBandwidthAndItsReason() throws {
+        let noSection = "no matched section exists", outOfRange = "the band is too wide or too narrow to design for"
+        let cases: [(Bandwidth, String)] = [
+            (.q(1e-12), noSection),
+            (.hertz(1e-300), noSection),
+            (.octaves(100), noSection),
+            (.hertz(5e-324), outOfRange),       // a quality of 20 Hz / 5e-324 Hz: infinite
+            (.octaves(1e-320), outOfRange),     // 2^(b/2) − 2^(−b/2) is 0: an infinite quality
+            (.octaves(3_000), outOfRange),      // 2^1500 is infinite: a quality of 0
+        ]
+        for (bandwidth, reason) in cases {
+            let error = thrownError { _ = try MatchedPeakDesign(center: 20, gain: .decibels(0.5), bandwidth: bandwidth, sampleRate: Self.sampleRate) }
+            #expect(error?.invalidParameterName == "bandwidth", "\(bandwidth): \(String(describing: error))")
+            #expect(error?.invalidParameterReason?.contains(reason) == true, "\(bandwidth): \(String(describing: error))")
+        }
+    }
+
+    /// A band wide for its centre ends on a prototype of pole quality ½ or less, whose poles are
+    /// real: the other branch of the fit. Such a design is a peak as every other: 0 dB at 0 Hz,
+    /// the requested gain at the centre, monotonic on each side of it, and, for a band in hertz or
+    /// in octaves, the half-gain frequencies as far apart as asked, on the zeros, poles and gain
+    /// and on the section that runs.
+    @Test func aBandWideForItsCentreHasRealPolesAndMeetsItsWidth() throws {
+        let cases: [(centre: Double, gain: Double, bandwidth: Bandwidth)] = [
+            (20, 0.5, .octaves(4)), (1_000, 0.5, .octaves(4)), (100, 6, .hertz(1_000)), (100, -6, .hertz(1_000)),
+            (20, 0.5, .q(0.05)), (1_000, 6, .q(0.3)),
+        ]
+        /// The two frequencies at which the gain is half the requested gain in decibels, by
+        /// bisection from the centre outwards, on each side.
+        func halfGainFrequencies(of system: some LTISystem, centre: Double, gain: Double) throws -> (lower: Double, upper: Double) {
+            func edge(towards end: Double) throws -> Double {
+                var inside = centre, outside = end
+                for _ in 0 ..< 200 {
+                    let middle = (inside + outside) / 2
+                    if middle == inside || middle == outside { break }
+                    let level = try system.magnitudeResponse(at: [middle], in: .decibels)[0]
+                    if abs(level) > abs(gain) / 2 { inside = middle } else { outside = middle }
+                }
+                return (inside + outside) / 2
+            }
+            return (try edge(towards: 0), try edge(towards: .pi))
+        }
+        var worstLevel = 0.0, worstStep = 0.0, worstWidth = 0.0, worstSectionWidth = 0.0
+        for (centre, gain, bandwidth) in cases {
+            let name = "\(gain) dB at \(centre) Hz, \(bandwidth)"
+            let design: MatchedPeakDesign
+            do {
+                design = try MatchedPeakDesign(center: centre, gain: .decibels(gain), bandwidth: bandwidth, sampleRate: Self.sampleRate)
+            } catch {
+                Issue.record("\(name) is not designed: \(error)")
+                continue
+            }
+            let band = Band(gain: gain, centre: centre, bandwidth: bandwidth, design: design)
+            let system = design.zeroPoleGain
+            // A cut is the boost upside down: the prototype's poles are its zeros.
+            let prototypePoles = gain > 0 ? system.poles : system.zeros
+            #expect(prototypePoles.count == 2 && prototypePoles.allSatisfy { $0.imaginary == 0 }, "\(name): the poles of the prototype \(prototypePoles)")
+            let angle = 2 * Double.pi * centre / Self.sampleRate
+            let levels = try system.magnitudeResponse(at: [0, angle], in: .decibels)
+            #expect(abs(levels[0]) <= 1e-9 && abs(levels[1] - gain) <= 1e-9, "\(name): \(levels[0]) dB at 0 Hz, \(levels[1]) dB at the centre")
+            worstLevel = max(worstLevel, abs(levels[0]), abs(levels[1] - gain))
+            // Monotonic on each side of the centre, up to the Nyquist frequency itself.
+            let frequencies = (Self.axis(for: band) + (0 ... 200).map { Double.pi * (0.99 + 0.01 * Double($0) / 200) }).sorted()
+            let response = try system.magnitudeResponse(at: frequencies, in: .decibels)
+            for index in 1 ..< response.count {
+                let step = (gain > 0 ? 1 : -1) * (response[index] - response[index - 1])
+                let retreat = frequencies[index] <= angle ? -step : step
+                worstStep = max(worstStep, retreat)
+                #expect(retreat <= 1e-9, "\(name): the magnitude turns back by \(retreat) dB at \(frequencies[index]) rad per sample")
+            }
+            guard band.isExact else { continue }
+            let asked = Self.width(bandwidth, centre: centre)
+            for (form, edges) in [("zeros, poles and gain", try halfGainFrequencies(of: system, centre: angle, gain: gain)),
+                                  ("the section", try halfGainFrequencies(of: design.secondOrderSections, centre: angle, gain: gain))] {
+                let width = (edges.upper - edges.lower) * Self.sampleRate / (2 * .pi)
+                let error = abs(width - asked) / asked
+                #expect(error <= 1e-6, "\(name), from \(form): the half-gain frequencies are \(width) Hz apart, not \(asked) Hz")
+                if form == "the section" { worstSectionWidth = max(worstSectionWidth, error) } else { worstWidth = max(worstWidth, error) }
+            }
+        }
+        Measurements.shared.record("WP-422 real poles (D6): largest error of the gain at 0 Hz and at the centre, dB", worstLevel, bound: 1e-9)
+        Measurements.shared.record("WP-422 real poles (D6): largest step against the monotonic direction, dB", worstStep, bound: 1e-9)
+        Measurements.shared.record("WP-422 real poles (D6): bandwidth error (hertz and octaves), relative, from zeros, poles and gain", worstWidth, bound: 1e-6)
+        Measurements.shared.record("WP-422 real poles (D6): bandwidth error (hertz and octaves), relative, from the section", worstSectionWidth, bound: 1e-6)
     }
 }

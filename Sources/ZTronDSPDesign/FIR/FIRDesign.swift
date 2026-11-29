@@ -77,9 +77,11 @@ public struct FIRDesign: Hashable, Sendable {
     ///
     /// - Throws: `DSPError.invalidParameter` when the responses differ in kind, an edge is
     ///   out of range or out of order, the tolerances are not positive numbers of decibels,
-    ///   or the method cannot reach the scheme at any length (a window whose side lobes are
-    ///   higher than the attenuation asked for); `DSPError.unsupportedConfiguration` when the
-    ///   scheme needs more taps than a filter may have.
+    ///   the maximum loss is a ripple too small for a double to hold beside unity (below
+    ///   about 5·10⁻¹⁶ dB), or the method cannot reach the scheme at any length (a window
+    ///   whose side lobes are higher than the attenuation asked for);
+    ///   `DSPError.unsupportedConfiguration` when the scheme needs more taps than a filter may
+    ///   have.
     public init(
         _ method: some FIRDesignMethod, passband: FilterResponse, stopband: FilterResponse,
         maximumLoss: Amplification, minimumAttenuation: Amplification, sampleRate: Double
@@ -107,14 +109,22 @@ public struct FIRDesign: Hashable, Sendable {
     /// - Throws: `DSPError.invalidParameter` when the slope is not positive and finite, and
     ///   when a stop-band edge would fall at or beyond the Nyquist frequency, or the two
     ///   skirts of a band-stop would meet: the reason names the smallest slope that fits.
-    ///   Otherwise what the initialiser by tolerance scheme throws.
+    ///   Otherwise what the initialiser by tolerance scheme throws, with an attenuation the
+    ///   method reaches at no length named `stopband`, the argument it is given as here.
     public init(
         _ method: some FIRDesignMethod, _ response: FilterResponse, rollOff: RollOff, stopband: Amplification, sampleRate: Double
     ) throws(DSPError) {
         let attenuation = try AnalogPrototype.decibels(stopband, parameter: "stopband")
         let stop = try Self.stopbandEdges(of: response, rollOff: rollOff, attenuation: attenuation, sampleRate: sampleRate)
-        let found = try Self.search(method, passband: response, stopband: response.replacingEdges(stop), loss: nil,
+        let found: (response: FilterResponse, taps: [Double])
+        do throws(DSPError) {
+            found = try Self.search(method, passband: response, stopband: response.replacingEdges(stop), loss: nil,
                                     attenuation: attenuation, sampleRate: sampleRate)
+        } catch {
+            // The search names the argument of a tolerance scheme; a roll-off has another.
+            guard case .invalidParameter(_, "minimumAttenuation", let reason) = error else { throw error }
+            throw .invalidParameter(stage: .none, parameter: "stopband", reason: reason)
+        }
         self.method = AnyStrategy(method)
         self.response = found.response
         self.sampleRate = sampleRate
@@ -235,6 +245,11 @@ public struct FIRDesign: Hashable, Sendable {
 
         let stopRipple = pow(10, -attenuation / 20)
         let passRipple = loss.map { 1 - pow(10, -$0 / 20) }
+        // A loss so small that unity less its ripple rounds to unity asks for an infinite
+        // attenuation, which the method would refuse under its own argument's name.
+        if let loss, passRipple == 0 {
+            throw .invalidParameter(stage: .none, parameter: "maximumLoss", reason: "a maximum loss of \(loss) dB is a pass-band ripple too small for a double to hold beside unity gain, and no length meets it: ask for 10⁻¹⁵ dB or more")
+        }
         let target = -20 * log10(min(stopRipple, passRipple ?? stopRipple))
         let spare = pow(10, -searchMargin / 20)
 
@@ -265,6 +280,9 @@ public struct FIRDesign: Hashable, Sendable {
                 }
             }
             if met { return (response, taps) }
+            // An attenuation is at most 1 000 dB (`AnalogPrototype.decibels`): the search asks
+            // the method for no more, and a scheme it has not met by then is refused below.
+            guard asked + 1 <= 1_000 else { break }
             asked += 1
         }
         throw .invalidParameter(stage: .none, parameter: "minimumAttenuation", reason: "this method does not reach \(attenuation) dB of attenuation with a transition band of \(width) Hz at any length it was tried at (it stops near \(String(format: "%.1f", reached)) dB): a window with lower side lobes, or `.windowedSinc()` without one, does")

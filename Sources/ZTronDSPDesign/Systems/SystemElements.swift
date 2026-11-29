@@ -73,12 +73,48 @@ public protocol FIRSystemElement: SystemElement {
     func taps(sampleRate: Double) throws(DSPError) -> [Double]
 }
 
+/// An element of an IIR system as the builder stores it: any `IIRSystemElement`, compared and
+/// hashed by its type and its value, as `AnyStrategy` does. An immutable value.
+struct IIRElement: Hashable, Sendable {
+    let base: any IIRSystemElement
+    init(_ base: some IIRSystemElement) { self.base = base }
+    static func == (lhs: IIRElement, rhs: IIRElement) -> Bool { lhs.base.isEqual(to: rhs.base) }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(type(of: base)))
+        base.hash(into: &hasher)
+    }
+}
+
+/// An element of an FIR system as the builder stores it: any `FIRSystemElement`, compared and
+/// hashed by its type and its value, as `AnyStrategy` does. An immutable value.
+struct FIRElement: Hashable, Sendable {
+    let base: any FIRSystemElement
+    init(_ base: some FIRSystemElement) { self.base = base }
+    static func == (lhs: FIRElement, rhs: FIRElement) -> Bool { lhs.base.isEqual(to: rhs.base) }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(type(of: base)))
+        base.hash(into: &hasher)
+    }
+}
+
+extension SystemElement {
+    /// True when `other` is of this type and equal to this element.
+    func isEqual(to other: any SystemElement) -> Bool { (other as? Self) == self }
+}
+
 /// An element whose roots were found from coefficients, and are therefore known only to
 /// their condition (§6.3.8).
 protocol ConditionedSystemElement {
-    /// The condition number of each zero and of each pole, in the order of the element's
-    /// `zeroPoleGain(sampleRate:)`.
-    func rootConditions(sampleRate: Double) throws(DSPError) -> (zeros: [Double], poles: [Double])
+    /// The element's `zeroPoleGain(sampleRate:)` and the condition number of each of its zeros
+    /// and of each of its poles, in that order, from one root finding of each polynomial
+    /// (BL-4). `checkpoint` is asked between the root findings. Control or background context;
+    /// allocates.
+    ///
+    /// - Throws: what the element's `zeroPoleGain(sampleRate:)` throws; `DSPError.cancelled`
+    ///   when `checkpoint` says the work is cancelled.
+    func conditionedZeroPoleGain(
+        sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?
+    ) throws(DSPError) -> (system: ZeroPoleGain, zeros: [Double], poles: [Double])
 }
 
 // MARK: Where a root lies
@@ -152,7 +188,8 @@ enum RootLocation: Hashable, Sendable {
 /// A pole at 0 Hz or at the Nyquist frequency is real and stands alone. A pole on or outside
 /// the unit circle makes a system that is not stable; it can be analysed, and it is rejected
 /// when a pipeline that runs it is compiled (REAL-2). In an `FIRSystem` only a pole at the
-/// origin is accepted: it is a delay of one sample.
+/// origin is accepted, and there it changes nothing: its factor `1 / (1 − 0·z⁻¹)` is 1, as it
+/// is in an `IIRSystem`. A delay of one sample is `Taps([0, 1])`.
 ///
 /// An immutable value, usable on any thread; resolving it at a sample rate allocates.
 public struct Pole: IIRSystemElement, FIRSystemElement {
@@ -176,14 +213,14 @@ public struct Pole: IIRSystemElement, FIRSystemElement {
         return ZeroPoleGain(zeros: [Complex](repeating: .zero, count: poles.count), poles: poles, gain: 1, domain: .digital)
     }
 
-    /// A pole at the origin is a delay of one sample; any other pole has no taps. Control or
-    /// background context; allocates.
+    /// A pole at the origin is the factor `1 / (1 − 0·z⁻¹)`, which is 1: its taps are `[1]`;
+    /// any other pole has no taps. Control or background context; allocates.
     public func taps(sampleRate: Double) throws(DSPError) -> [Double] {
         let poles = try location.roots(sampleRate: sampleRate, parameter: "pole")
         guard poles.allSatisfy({ $0 == .zero }) else {
             throw .invalidParameter(stage: .none, parameter: "pole", reason: "an FIR system has no pole away from the origin, and this one lies at \(poles[0]): put it in an IIRSystem")
         }
-        return [0, 1]
+        return [1]
     }
 
     /// True for a pole whose frequency is stated in hertz, as a note or in mels. Usable on
@@ -284,8 +321,11 @@ public struct Section: IIRSystemElement, FIRSystemElement {
         guard (1 ... 3).contains(b.count), (1 ... 3).contains(a.count) else {
             throw .invalidParameter(stage: .none, parameter: b.count > 3 || b.isEmpty ? "b" : "a", reason: "a section has one to three coefficients in its numerator and in its denominator, not \(b.count) and \(a.count): a longer recurrence is a DifferenceEquation")
         }
-        guard b.allSatisfy(\.isFinite), a.allSatisfy(\.isFinite) else {
+        guard b.allSatisfy(\.isFinite) else {
             throw .invalidParameter(stage: .none, parameter: "b", reason: "every coefficient of a section must be finite")
+        }
+        guard a.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "a", reason: "every coefficient of a section must be finite")
         }
         guard a[0] != 0 else {
             throw .invalidParameter(stage: .none, parameter: "a", reason: "the first denominator coefficient of a section must not be zero: it is what the output is divided by")
@@ -297,8 +337,27 @@ public struct Section: IIRSystemElement, FIRSystemElement {
 
     /// The section's zeros, poles and gain, read in closed form. Control or background
     /// context; allocates.
+    ///
+    /// - Throws: `DSPError.invalidParameter` naming `b` or `a`, the list that holds the
+    ///   coefficient: for a coefficient that is not finite, a first denominator coefficient
+    ///   that is zero or so far below the others that the section divided by it leaves the
+    ///   range of a double (`a`), and a first numerator coefficient so far below the others
+    ///   that a zero lies beyond that range (`b`).
     public func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
-        try SecondOrderSections(sections: [try normalized()]).zeroPoleGain()
+        let section = try normalized()
+        // Finite coefficients can still leave the range of a double: divided by a first
+        // denominator coefficient far below the others, or with a zero beyond it when the first
+        // numerator coefficient is far below the others. The cascade would name its own
+        // argument, `sections`, which a section does not have.
+        guard section.coefficients.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "a", reason: "divided by its first denominator coefficient, \(a[0]), the section is \(section.coefficients): beyond the range of a double")
+        }
+        do throws(DSPError) {
+            return try SecondOrderSections(sections: [section]).zeroPoleGain()
+        } catch {
+            guard case .invalidParameter(let stage, "sections", let reason) = error else { throw error }
+            throw .invalidParameter(stage: stage, parameter: "b", reason: reason)
+        }
     }
 
     /// The numerator, when the denominator is a constant; a section with a pole away from the
@@ -347,9 +406,14 @@ public struct DifferenceEquation: IIRSystemElement, FIRSystemElement, Conditione
         self.rootFinder = AnyStrategy(rootFinder)
     }
 
+    /// The equation with `a[0]` divided out. A refusal names the list that holds the value
+    /// refused: `b` or `a`, and `a` for a division by `a[0]` that leaves the range of a double.
     private func transferFunction() throws(DSPError) -> TransferFunction {
-        guard !b.isEmpty, !a.isEmpty, b.allSatisfy(\.isFinite), a.allSatisfy(\.isFinite) else {
+        guard !b.isEmpty, b.allSatisfy(\.isFinite) else {
             throw .invalidParameter(stage: .none, parameter: "b", reason: "a difference equation needs finite coefficients, at least one on each side")
+        }
+        guard !a.isEmpty, a.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "a", reason: "a difference equation needs finite coefficients, at least one on each side")
         }
         guard a[0] != 0 else {
             throw .invalidParameter(stage: .none, parameter: "a", reason: "the first output coefficient of a difference equation must not be zero: it is what the output is divided by")
@@ -357,26 +421,43 @@ public struct DifferenceEquation: IIRSystemElement, FIRSystemElement, Conditione
         guard let finder = rootFinder.value(as: (any PolynomialRootFinder).self) else {
             throw .invalidParameter(stage: .none, parameter: "rootFinder", reason: "the difference equation has no root finder")
         }
+        let numerator = b.map { $0 / a[0] }
+        let denominator = a.map { $0 / a[0] }
+        guard numerator.allSatisfy(\.isFinite), denominator.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "a", reason: "divided by its first output coefficient, \(a[0]), the difference equation has a coefficient beyond the range of a double")
+        }
         func make(_ finder: some PolynomialRootFinder) -> TransferFunction {
-            TransferFunction.differenceEquation(b: b.map { $0 / a[0] }, a: a.map { $0 / a[0] }, rootFinder: finder)
+            TransferFunction.differenceEquation(b: numerator, a: denominator, rootFinder: finder)
         }
         return make(finder)
     }
 
     /// The zeros and the poles, found by the root finder. Control or background context;
     /// allocates.
+    ///
+    /// - Throws: `DSPError.invalidParameter` naming `b` or `a` for a list that is empty or
+    ///   holds a value that is not finite, for an `a[0]` of zero or one whose division leaves
+    ///   the range of a double, and for a list whose roots the root finder refuses;
+    ///   `rootFinder` for a finder that is not a `PolynomialRootFinder`; what else the root
+    ///   finder throws.
     public func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
-        let function = try transferFunction()
-        guard !function.numerator.isZero else {
-            // A numerator of zeros is a system that passes nothing.
-            return ZeroPoleGain(zeros: [], poles: try function.poles, gain: 0, domain: .digital)
-        }
-        return try function.zeroPoleGain()
+        try conditionedZeroPoleGain(sampleRate: sampleRate, checkpoint: nil).system
     }
 
-    func rootConditions(sampleRate: Double) throws(DSPError) -> (zeros: [Double], poles: [Double]) {
+    func conditionedZeroPoleGain(
+        sampleRate: Double, checkpoint: BackgroundWork.Checkpoint?
+    ) throws(DSPError) -> (system: ZeroPoleGain, zeros: [Double], poles: [Double]) {
         let function = try transferFunction()
-        return (function.numerator.isZero ? [] : try function.zeroConditions, try function.poleConditions)
+        let roots = try function.conditionedRoots(checkpoint: checkpoint, numeratorName: "b", denominatorName: "a")
+        guard roots.zeros.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "b", reason: "a zero of the difference equation lies beyond the range of a double: its first input coefficient is too small beside the others")
+        }
+        guard roots.poles.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "a", reason: "a pole of the difference equation lies beyond the range of a double: its output coefficients are too far apart in size")
+        }
+        // A numerator of zeros is a system that passes nothing.
+        let gain = function.numerator.isZero ? 0 : try function.gain
+        return (ZeroPoleGain(zeros: roots.zeros, poles: roots.poles, gain: gain, domain: .digital), roots.zeroConditions, roots.poleConditions)
     }
 
     /// The input coefficients, when the output side is `a[0]` alone; a recurrence on the

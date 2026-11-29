@@ -812,6 +812,7 @@ final class ExecutionPlan {
             && old.lowered.output.environment.sampleRate == lowered.output.environment.sampleRate
             && old.lowered.output.environment.channelCount == lowered.output.environment.channelCount
         let crossfades = synchronous && sameOutput && abs(newLatency - oldLatency) < 1e-9
+            && abs(lowered.output.environment.latency - old.lowered.output.environment.latency) < 1e-9
         // The thread that carries the exchange out counts the pre-roll in frames of the source:
         // the count is made here, so that thread converts nothing (RT-4).
         return PlanTransition(oldStep: oldStep, newStep: newStep, kernel: kernel, newKernel: newKernel,

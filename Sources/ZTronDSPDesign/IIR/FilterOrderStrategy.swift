@@ -96,6 +96,16 @@ extension FilterOrderStrategy {
         let stop = try FilterOrderMapping.analogEdges(stopband.edges, parameter: "stopband", domain: domain)
         try FilterOrderMapping.validateOrder(of: passband, pass: pass, stop: stop)
 
+        // Edges that are finite, positive and in order can still be too close to 0 or to each
+        // other for their selectivity to be a finite number above 1: the scheme's stop band
+        // then gives no order, and is refused under its own name.
+        func fractional(_ selectivity: Double) throws(DSPError) -> Double {
+            guard selectivity.isFinite, selectivity > 1 else {
+                throw .invalidParameter(stage: .none, parameter: "stopband", reason: "the edges \(passband.edges) and \(stopband.edges) are too close to 0 or to each other to give an order: the selectivity is \(selectivity)")
+            }
+            return try fractionalOrder(selectivity: selectivity, maximumLoss: maximumLoss, minimumAttenuation: minimumAttenuation)
+        }
+
         let selectivity: Double
         switch passband {
         case .lowPass:
@@ -113,19 +123,17 @@ extension FilterOrderStrategy {
                 pass[index] = try BoundedMinimizer.minimize(from: lower, to: upper) { (edge: Double) throws(DSPError) -> Double in
                     var trial = fixed
                     trial[index] = edge
-                    return try self.fractionalOrder(
-                        selectivity: FilterOrderMapping.bandStopSelectivity(pass: trial, stop: stop),
-                        maximumLoss: maximumLoss, minimumAttenuation: minimumAttenuation)
+                    return try fractional(FilterOrderMapping.bandStopSelectivity(pass: trial, stop: stop))
                 }
             }
             selectivity = FilterOrderMapping.bandStopSelectivity(pass: pass, stop: stop)
         }
 
-        let fractional = try fractionalOrder(selectivity: selectivity, maximumLoss: maximumLoss, minimumAttenuation: minimumAttenuation)
-        guard fractional.isFinite else {
+        let exactOrder = try fractional(selectivity)
+        guard exactOrder.isFinite else {
             throw .invalidParameter(stage: .none, parameter: "stopband", reason: "no finite order meets this scheme")
         }
-        let rounded = max(1, fractional.rounded(.up))
+        let rounded = max(1, exactOrder.rounded(.up))
         guard rounded <= Double(AnalogPrototype.maximumOrder) else {
             throw .unsupportedConfiguration(reason: "the scheme needs order \(Int(min(rounded, 1e9))), above the largest supported order of \(AnalogPrototype.maximumOrder): widen the transition band or relax the tolerances")
         }
