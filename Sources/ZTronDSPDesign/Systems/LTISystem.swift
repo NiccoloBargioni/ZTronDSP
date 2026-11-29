@@ -130,19 +130,41 @@ extension LTISystem {
     }
 
     /// The default, from the poles. Control or background context; allocates.
+    ///
+    /// - Throws: what ``poles`` throws, and `DSPError.invalidParameter` (`poles`) for a pole
+    ///   that is not finite.
     public var stabilityMargin: Double {
-        get throws(DSPError) { LTIAnalysis.stabilityMargin(of: try poles, domain: domain) }
+        get throws(DSPError) {
+            let poles = try poles
+            try LTIAnalysis.requireFinite(poles, "poles")
+            return LTIAnalysis.stabilityMargin(of: poles, domain: domain)
+        }
     }
 
     /// The default, from the zeros. Control or background context; allocates.
+    ///
+    /// - Throws: what ``zeros`` throws, and `DSPError.invalidParameter` (`zeros`) for a zero
+    ///   that is not finite.
     public var isMinimumPhase: Bool {
-        get throws(DSPError) { LTIAnalysis.isMinimumPhase(zeros: try zeros, domain: domain) }
+        get throws(DSPError) {
+            let zeros = try zeros
+            try LTIAnalysis.requireFinite(zeros, "zeros")
+            return LTIAnalysis.isMinimumPhase(zeros: zeros, domain: domain)
+        }
     }
 
     /// The default: the product over the zeros and poles. Control or background context; allocates.
+    ///
+    /// - Throws: `DSPError.invalidParameter` for a frequency that is not finite, and
+    ///   (`zeros`, `poles` or `gain`, in that order) for a value that is not finite; what
+    ///   ``zeros``, ``poles`` and ``gain`` throw.
     public func frequencyResponse(at frequencies: [Double]) throws(DSPError) -> [Complex] {
         try LTIAnalysis.validate(frequencies)
-        return LTIAnalysis.response(zeros: try zeros, poles: try poles, gain: try gain, domain: domain, at: frequencies)
+        let zeros = try zeros
+        let poles = try poles
+        let gain = try gain
+        try LTIAnalysis.requireFinite(zeros: zeros, poles: poles, gain: gain)
+        return LTIAnalysis.response(zeros: zeros, poles: poles, gain: gain, domain: domain, at: frequencies)
     }
 
     /// The magnitude of the frequency response, in `scale` (linear unless stated). Control or
@@ -166,9 +188,15 @@ extension LTISystem {
 
     /// The default: a sum over the zeros and poles, with the undefined points removed. Control or
     /// background context; allocates.
+    ///
+    /// - Throws: what ``frequencyResponse(at:)`` throws, and the same refusals of zeros,
+    ///   poles and a gain that are not finite.
     public func groupDelay(at frequencies: [Double]) throws(DSPError) -> [Double?] {
         let response = try frequencyResponse(at: frequencies)
-        let delays = LTIAnalysis.groupDelay(zeros: try zeros, poles: try poles, domain: domain, at: frequencies)
+        let zeros = try zeros
+        let poles = try poles
+        try LTIAnalysis.requireFinite(zeros: zeros, poles: poles, gain: try gain)
+        let delays = LTIAnalysis.groupDelay(zeros: zeros, poles: poles, domain: domain, at: frequencies)
         return LTIAnalysis.masked(delays, by: response)
     }
 }
@@ -187,6 +215,36 @@ enum LTIAnalysis {
         }
     }
 
+    /// Refuses roots that are not finite, naming `parameter`, in the words of
+    /// `ConjugatePairs.split`.
+    static func requireFinite(_ roots: [Complex], _ parameter: String) throws(DSPError) {
+        guard roots.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: parameter, reason: "every value must be finite")
+        }
+    }
+
+    /// Refuses a gain that is not finite, in the words of `ZeroPoleGain.transferFunction()`.
+    static func requireFinite(gain: Double) throws(DSPError) {
+        guard gain.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "gain", reason: "the gain must be finite, not \(gain)")
+        }
+    }
+
+    /// Refuses zeros, poles or a gain that are not finite, checked in that order.
+    static func requireFinite(zeros: [Complex], poles: [Complex], gain: Double) throws(DSPError) {
+        try requireFinite(zeros, "zeros")
+        try requireFinite(poles, "poles")
+        try requireFinite(gain: gain)
+    }
+
+    /// The same for a real gain kept as a scaled product: its significand is not finite only
+    /// when the gain it was made from was not.
+    static func requireFinite(gain: ScaledComplex) throws(DSPError) {
+        guard gain.significand.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "gain", reason: "the gain must be finite, not \(gain.significand.real)")
+        }
+    }
+
     /// The point of the frequency axis: `jω` or `e^{jω}`.
     @inline(__always)
     static func point(_ frequency: Double, _ domain: SystemDomain) -> Complex {
@@ -201,6 +259,17 @@ enum LTIAnalysis {
     @inline(__always)
     static func reported(_ value: Complex) -> Complex {
         value.isFinite ? value : Complex(.greatestFiniteMagnitude, 0)
+    }
+
+    /// A response kept as a scaled product, rounded once and reported: a value beyond the
+    /// range of a double is reported as a pole is, the largest finite magnitude with phase 0;
+    /// a value below the range is 0, and a subnormal one is returned.
+    static func reported(_ value: ScaledComplex) -> Complex {
+        switch value.rounded {
+        case .value(let rounded): reported(rounded)
+        case .aboveRange: Complex(.greatestFiniteMagnitude, 0)
+        case .belowRange: .zero
+        }
     }
 
     static func stabilityMargin(of poles: [Complex], domain: SystemDomain) -> Double {
@@ -223,14 +292,23 @@ enum LTIAnalysis {
     }
 
     /// `k·Π(x − zᵢ) / Π(x − pᵢ)` on the frequency axis. Factors of the numerator and of the
-    /// denominator alternate, so the running product stays near the size of the response.
+    /// denominator alternate, so the running product stays near the size of the response,
+    /// and it is kept as one product whose significand and power of two are apart
+    /// (`ScaledProduct.swift`), rounded once: a factor that leaves the range of a double on
+    /// the way costs nothing, and where the running product of doubles stayed in range the
+    /// value is the same to the bit.
     static func response(zeros: [Complex], poles: [Complex], gain: Double, domain: SystemDomain, at frequencies: [Double]) -> [Complex] {
+        response(zeros: zeros, poles: poles, gain: ScaledComplex(gain), domain: domain, at: frequencies)
+    }
+
+    /// The same, for a gain kept as a scaled product.
+    static func response(zeros: [Complex], poles: [Complex], gain: ScaledComplex, domain: SystemDomain, at frequencies: [Double]) -> [Complex] {
         frequencies.map { frequency in
             let x = point(frequency, domain)
-            var value = Complex(gain)
+            var value = gain
             for index in 0 ..< max(zeros.count, poles.count) {
-                if index < zeros.count { value = value * (x - zeros[index]) }
-                if index < poles.count { value = value / (x - poles[index]) }
+                if index < zeros.count { value = value.times(x - zeros[index]) }
+                if index < poles.count { value = value.dividedBy(x - poles[index]) }
             }
             return reported(value)
         }

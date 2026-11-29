@@ -225,7 +225,7 @@ struct PrecisionTests {
             for count in 1 ..< spread.sections.count {
                 let prefix = SecondOrderSections(sections: Array(spread.sections.prefix(count)))
                 var fine = grid
-                for pole in prefix.poles where pole.imaginary > 0 {
+                for pole in try prefix.poles where pole.imaginary > 0 {
                     for step in -200 ... 200 { fine.append(min(max(pole.phase + Double(step) * (1 - pole.magnitude) / 20, 0), .pi)) }
                 }
                 let level = try prefix.magnitudeResponse(at: fine, in: .decibels).max() ?? 0

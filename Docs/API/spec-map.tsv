@@ -354,6 +354,7 @@ ZTronDSPCore	Envelope	§5.2	named in the text of §5.2
 ZTronDSPCore	EnvelopeFrame	§5.2	named in the text of §5.2
 ZTronDSPCore	EnvelopePyramid	CR-015 item 11	an addition to the public surface that the change request names
 ZTronDSPCore	EnvironmentReader	§5.2	named in the text of §5.2
+ZTronDSPCore	ExactRollOffRounding	§5.3	the type of a stock `RollOffRounding` value
 ZTronDSPCore	FeatureCallback	§5.2	named in the text of §5.2
 ZTronDSPCore	FeatureFrame	CR-015 item 11	an addition to the public surface that the change request names
 ZTronDSPCore	FeatureSink	§5.11.1	written in the code of §5.11.1
@@ -392,6 +393,7 @@ ZTronDSPCore	MelCepstrum	§5.2	named in the text of §5.2
 ZTronDSPCore	MelFormula	§5.3	named in the text of §5.3
 ZTronDSPCore	MelFrequency	§5.2	named in the text of §5.2
 ZTronDSPCore	MemoryPressureLevel	§4.5	written in the code of §4.5
+ZTronDSPCore	NearestRollOffRounding	§5.3	the type of a stock `RollOffRounding` value
 ZTronDSPCore	Novelty	§5.2	named in the text of §5.2
 ZTronDSPCore	OutOfPlaceSampleProcessor	CR-025 item 1	named by the change request
 ZTronDSPCore	OverlapAdder	§5.11.4	named in the text of §5.11.4
@@ -494,6 +496,7 @@ ZTronDSPCore	StageValidation	§5.11.4	named in the text of §5.11.4
 ZTronDSPCore	StageValue	CR-015 item 11	an addition to the public surface that the change request names
 ZTronDSPCore	Tap	§5.2	named in the text of §5.2
 ZTronDSPCore	TempoSpectrum	§5.2	named in the text of §5.2
+ZTronDSPCore	UpwardRollOffRounding	§5.3	the type of a stock `RollOffRounding` value
 ZTronDSPCore	Vector	§5.11.4	named in the text of §5.11.4
 ZTronDSPCore	VectorBindingTarget	CR-015 item 11	an addition to the public surface that the change request names
 ZTronDSPCore	VectorResultTarget	CR-015 item 11	an addition to the public surface that the change request names

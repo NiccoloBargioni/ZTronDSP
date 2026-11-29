@@ -87,6 +87,9 @@ background executor, or any thread; and whether it allocates.
 - ``Amplification``
 - ``RollOff``
 - ``RollOffRounding``
+- ``ExactRollOffRounding``
+- ``NearestRollOffRounding``
+- ``UpwardRollOffRounding``
 - ``Window``
 - ``ZeroPadding``
 - ``Ramp``

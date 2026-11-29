@@ -88,7 +88,14 @@ extension ShelfSlope {
 public struct BandBoost: SequenceStage, IIRSystemElement {
     enum Shape: Hashable, Sendable {
         case order(Int)
-        case rollOff(RollOff, RollOffRounding)
+        /// A roll-off, with the order its rule gave when the stage was made: the stage keeps
+        /// the order, not the rule, and a refusal surfaces when the plan is compiled.
+        case rollOff(RollOff, order: Result<Int, DSPError>)
+
+        /// `rollOff` resolved under `rounding`, now.
+        static func rollOff(_ rollOff: RollOff, rounding: some RollOffRounding) -> Shape {
+            .rollOff(rollOff, order: Result { () throws(DSPError) -> Int in try rollOff.order(rounding: rounding) })
+        }
     }
 
     /// The centre of the band. Usable on any thread.
@@ -126,13 +133,15 @@ public struct BandBoost: SequenceStage, IIRSystemElement {
     }
 
     /// A band-boost whose order is given as the roll-off of its skirts (§6.3.4): `N · 6.02` dB
-    /// per octave for order `N`, with the remarks that apply to a digital band-pass. Usable
-    /// on any thread.
+    /// per octave for order `N`, with the remarks that apply to a digital band-pass. The rule
+    /// `rounding` (`.exact()` by default, `.nearest`, `.up`, or a `RollOffRounding` of your
+    /// own) is applied when the stage is made: the stage keeps the order it gives, not the
+    /// rule, and a refusal surfaces when the plan is compiled. Usable on any thread.
     public init(
-        center: Frequency, gain: Amplification, bandwidth: Bandwidth, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        center: Frequency, gain: Amplification, bandwidth: Bandwidth, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) {
-        self.init(center: center, gain: gain, bandwidth: bandwidth, shape: .rollOff(rollOff, rounding), activation: isActive.stageActivation)
+        self.init(center: center, gain: gain, bandwidth: bandwidth, shape: .rollOff(rollOff, rounding: rounding), activation: isActive.stageActivation)
     }
 
     /// The design the stage's arguments name, at `sampleRate`. Control or background context;
@@ -145,8 +154,8 @@ public struct BandBoost: SequenceStage, IIRSystemElement {
         switch shape {
         case .order(let order):
             return try EqualizerDesign.bandBoost(center: hertz, gain: gain, bandwidth: bandwidth, order: order, sampleRate: sampleRate)
-        case .rollOff(let rollOff, let rounding):
-            return try EqualizerDesign.bandBoost(center: hertz, gain: gain, bandwidth: bandwidth, rollOff: rollOff, rounding: rounding, sampleRate: sampleRate)
+        case .rollOff(_, let order):
+            return try EqualizerDesign.bandBoost(center: hertz, gain: gain, bandwidth: bandwidth, order: try order.get(), sampleRate: sampleRate)
         }
     }
 

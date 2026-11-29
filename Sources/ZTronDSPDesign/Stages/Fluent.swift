@@ -21,7 +21,7 @@ extension Pipeline where Output: SampledSequence {
     /// The pipeline followed by an IIR low-pass filter whose order is given as a roll-off (§6.3.4).
     /// See ``LowPass``. Usable on any thread; allocates the pipeline it returns.
     public func lowPass(
-        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) -> Pipeline<Input, Output> {
         appending(LowPass(family, cutoff: cutoff, rollOff: rollOff, rounding: rounding, isActive: isActive))
@@ -74,7 +74,7 @@ extension Pipeline where Output: SampledSequence {
     /// The pipeline followed by an IIR high-pass filter whose order is given as a roll-off (§6.3.4).
     /// See ``HighPass``. Usable on any thread; allocates the pipeline it returns.
     public func highPass(
-        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) -> Pipeline<Input, Output> {
         appending(HighPass(family, cutoff: cutoff, rollOff: rollOff, rounding: rounding, isActive: isActive))
@@ -127,7 +127,7 @@ extension Pipeline where Output: SampledSequence {
     /// The pipeline followed by an IIR band-pass filter whose order is given as a roll-off (§6.3.4).
     /// See ``BandPass``. Usable on any thread; allocates the pipeline it returns.
     public func bandPass(
-        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) -> Pipeline<Input, Output> {
         appending(BandPass(family, from: from, to: to, rollOff: rollOff, rounding: rounding, isActive: isActive))
@@ -180,7 +180,7 @@ extension Pipeline where Output: SampledSequence {
     /// The pipeline followed by an IIR band-stop filter whose order is given as a roll-off (§6.3.4).
     /// See ``BandStop``. Usable on any thread; allocates the pipeline it returns.
     public func bandStop(
-        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) -> Pipeline<Input, Output> {
         appending(BandStop(family, from: from, to: to, rollOff: rollOff, rounding: rounding, isActive: isActive))
@@ -235,7 +235,7 @@ extension Pipeline where Output: SampledSequence {
     /// The pipeline followed by a band-boost whose order is given as the roll-off of its skirts (§6.3.4).
     /// See ``BandBoost``. Usable on any thread; allocates the pipeline it returns.
     public func bandBoost(
-        center: Frequency, gain: Amplification, bandwidth: Bandwidth, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        center: Frequency, gain: Amplification, bandwidth: Bandwidth, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) -> Pipeline<Input, Output> {
         appending(BandBoost(center: center, gain: gain, bandwidth: bandwidth, rollOff: rollOff, rounding: rounding, isActive: isActive))

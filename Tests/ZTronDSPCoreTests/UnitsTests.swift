@@ -484,7 +484,7 @@ struct RollOffTests {
 
     @Test func slopesThatAreNoFilterAreTypedErrors() throws {
         for slope in [0.0, -24, .nan, .infinity] {
-            for rounding in [RollOffRounding.exact(), .nearest, .up] {
+            for rounding in [ExactRollOffRounding(), NearestRollOffRounding(), UpwardRollOffRounding()] as [any RollOffRounding] {
                 #expect(throws: DSPError.self, "\(slope) under \(rounding)") { try RollOff.decibelsPerOctave(slope).order(rounding: rounding) }
             }
         }
@@ -499,8 +499,8 @@ struct RollOffTests {
         #expect(RollOff.decibelsPerOctave(24) == .decibelsPerOctave(24))
         #expect(RollOff.decibelsPerOctave(24) != .order(4))
         #expect(RollOff.order(4).value == 4)
-        #expect(RollOffRounding.exact() == .exact(relativeTolerance: 0.02))
-        #expect(RollOffRounding.exact() != .nearest)
+        #expect(ExactRollOffRounding() == .exact(relativeTolerance: 0.02))
+        #expect(AnyHashable(ExactRollOffRounding()) != AnyHashable(NearestRollOffRounding()))
         #expect(Set([RollOff.order(4).description, RollOff.decibelsPerOctave(24).description, RollOff.decibelsPerDecade(80).description]).count == 3)
     }
 
@@ -531,4 +531,90 @@ struct RollOffTests {
         #expect(try RollOff.decibelsPerOctave(6.0206).order(rounding: .up) == 1)
         #expect(try RollOff.decibelsPerOctave(1e-7 * RollOff.decibelsPerOctavePerOrder).order(rounding: .up) == 1, "a slope far below one order is at least order 1")
     }
+
+    // MARK: The rule as a protocol (fix cycle 1 of M4a, G-1)
+
+    /// Each stock rule answers when it is called directly, not through `order(rounding:)`: a
+    /// slope that is no filter is refused with `rollOff`, never a trap, and 25 dB per octave
+    /// gets what `order(rounding:)` gives.
+    @Test func theStockRulesAnswerWhenCalledDirectly() throws {
+        let rules: [any RollOffRounding] = [ExactRollOffRounding(), NearestRollOffRounding(), UpwardRollOffRounding()]
+        for rule in rules {
+            for slope in [0.0, -24, .nan, .infinity, -.infinity, 1e9] {
+                let error = #expect(throws: DSPError.self, "\(slope) dB per octave under \(rule)") {
+                    try rule.order(for: .decibelsPerOctave(slope))
+                }
+                guard case .invalidParameter(_, let parameter, _)? = error else {
+                    Issue.record("\(slope) dB per octave under \(rule): \(String(describing: error))")
+                    continue
+                }
+                #expect(parameter == "rollOff", "\(slope) dB per octave under \(rule)")
+            }
+            let direct = Result { () throws(DSPError) -> Int in try rule.order(for: .decibelsPerOctave(25)) }
+            let through = Result { () throws(DSPError) -> Int in try RollOff.decibelsPerOctave(25).order(rounding: rule) }
+            #expect(direct == through, "\(rule)")
+        }
+    }
+
+    /// The tolerance of `.exact` is refused by its own name when it is not finite or is
+    /// negative; −0.0 is a tolerance of zero.
+    @Test func aToleranceThatIsNotFiniteOrIsNegativeIsRefused() throws {
+        for tolerance in [Double.nan, .infinity, -0.5] {
+            let refusal = DSPError.invalidParameter(stage: .none, parameter: "relativeTolerance",
+                                                    reason: "a relative tolerance must be finite and not negative, not \(tolerance)")
+            #expect(throws: refusal) { try RollOff.decibelsPerOctave(24).order(rounding: .exact(relativeTolerance: tolerance)) }
+            #expect(throws: refusal) { try ExactRollOffRounding(relativeTolerance: tolerance).order(for: .order(4)) }
+        }
+        // −0.0: a whole order is accepted, and a slope between orders is the slope's error.
+        #expect(try RollOff.order(4).order(rounding: .exact(relativeTolerance: -0.0)) == 4)
+        let error = #expect(throws: DSPError.self) { try RollOff.decibelsPerOctave(24).order(rounding: .exact(relativeTolerance: -0.0)) }
+        guard case .invalidParameter(_, let parameter, _)? = error else {
+            Issue.record("24 dB per octave with a tolerance of −0.0: \(String(describing: error))")
+            return
+        }
+        #expect(parameter == "rollOff")
+    }
+
+    /// A positive slope is a positive number of orders, even when its quotient underflows:
+    /// 5·10⁻³²⁴ dB per octave is order 1 under `.up` and less than half an order under `.nearest`.
+    @Test func aSubnormalSlopeIsPositive() throws {
+        let slope = RollOff.decibelsPerOctave(5e-324)
+        #expect(try slope.order(rounding: .up) == 1)
+        let error = #expect(throws: DSPError.self) { try slope.order(rounding: .nearest) }
+        guard case .invalidParameter(_, let parameter, let reason)? = error else {
+            Issue.record("\(slope) under .nearest: \(String(describing: error))")
+            return
+        }
+        #expect(parameter == "rollOff")
+        #expect(reason.contains("less than half an order"), "\(reason)")
+    }
+
+    /// A rule of the caller's own is asked with the slope as it was stated, in every unit, and
+    /// its answer is held to 1 … 4 096.
+    @Test func aRuleOfTheCallersIsCalledWithTheSlope() throws {
+        for slope in [RollOff.decibelsPerOctave(25), .decibelsPerDecade(50), .order(3)] {
+            #expect(try slope.order(rounding: SlopeAnsweringRounding(slope: slope)) == 3, "\(slope)")
+        }
+        for answer in [0, 5_000] {
+            let rule = FixedOrderRounding(answer: answer)
+            let refusal = DSPError.invalidParameter(stage: .none, parameter: "rounding",
+                                                    reason: "the rounding \(rule) gave order \(answer) for 24.0 dB per octave: an order lies in 1 … 4 096")
+            #expect(throws: refusal) { try RollOff.decibelsPerOctave(24).order(rounding: rule) }
+        }
+    }
+}
+
+/// A rule of the caller's own that answers 3 for the slope it holds and 1 for any other, so
+/// that its answer shows which slope it was asked with.
+private struct SlopeAnsweringRounding: RollOffRounding {
+    let slope: RollOff
+
+    func order(for rollOff: RollOff) throws(DSPError) -> Int { rollOff == slope ? 3 : 1 }
+}
+
+/// A rule of the caller's own that answers one order, whatever the slope.
+private struct FixedOrderRounding: RollOffRounding {
+    let answer: Int
+
+    func order(for rollOff: RollOff) throws(DSPError) -> Int { answer }
 }

@@ -19,8 +19,9 @@ import ZTronDSPCore
 /// found only to rounding, so `isStable` then turns on the last bit of the root. Judge
 /// stability in zero-pole or section form, where such a pole is where it was put.
 ///
-/// Construction never fails; a denominator that is zero is reported when the system is
-/// analysed. An immutable value, usable on any thread; its analysis allocates (see
+/// Construction never fails, and the stored coefficients are what the caller gave; a
+/// denominator that is zero, and a coefficient that is not finite, are reported when the
+/// system is analysed. An immutable value, usable on any thread; its analysis allocates (see
 /// `LTISystem`).
 public struct TransferFunction: LTISystem, Hashable, Sendable {
     /// The numerator. Usable on any thread.
@@ -82,6 +83,16 @@ public struct TransferFunction: LTISystem, Hashable, Sendable {
         }
     }
 
+    /// Refuses a coefficient that is not finite, naming the polynomial that holds it.
+    private func requireFiniteCoefficients() throws(DSPError) {
+        guard numerator.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "numerator", reason: "every coefficient must be finite")
+        }
+        guard denominator.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "denominator", reason: "every coefficient must be finite")
+        }
+    }
+
     /// The roots of the numerator, found by the root finder. None for a numerator that is
     /// zero. Control or background context; allocates.
     public var zeros: [Complex] {
@@ -101,11 +112,21 @@ public struct TransferFunction: LTISystem, Hashable, Sendable {
         }
     }
 
-    /// The ratio of the two leading coefficients. Usable on any thread.
+    /// The ratio of the two leading coefficients, rounded once: a subnormal ratio is
+    /// returned. Usable on any thread; it allocates only the error it throws.
+    ///
+    /// - Throws: `DSPError.invalidParameter`: `denominator` for a denominator that is zero;
+    ///   `numerator` or `denominator` for a coefficient that is not finite; `numerator` for a
+    ///   ratio that lies beyond the range of a double or, not being zero, below the smallest
+    ///   positive double.
     public var gain: Double {
         get throws(DSPError) {
             try requireDenominator()
-            return numerator.leadingCoefficient / denominator.leadingCoefficient
+            try requireFiniteCoefficients()
+            return try ScaledComplex(numerator.leadingCoefficient)
+                .dividedBy(Complex(denominator.leadingCoefficient))
+                .roundedOrRefused("the gain of the system, the ratio of the leading coefficients", parameter: "numerator")
+                .real
         }
     }
 
@@ -139,9 +160,14 @@ public struct TransferFunction: LTISystem, Hashable, Sendable {
     /// The ratio of the two polynomials on the frequency axis, each by Horner's rule: no
     /// root is found.
     /// Control or background context; allocates.
+    ///
+    /// - Throws: `DSPError.invalidParameter` for a frequency that is not finite,
+    ///   `denominator` for a denominator that is zero, and `numerator` or `denominator` for a
+    ///   coefficient that is not finite.
     public func frequencyResponse(at frequencies: [Double]) throws(DSPError) -> [Complex] {
         try LTIAnalysis.validate(frequencies)
         try requireDenominator()
+        try requireFiniteCoefficients()
         return frequencies.map { frequency in
             let x = LTIAnalysis.point(frequency, domain)
             return LTIAnalysis.reported(numerator.evaluate(at: x) / denominator.evaluate(at: x))
@@ -151,6 +177,8 @@ public struct TransferFunction: LTISystem, Hashable, Sendable {
     /// From the polynomials and their derivatives: `Re[w·D′/D] − Re[w·N′/N]`, with `w = z` on
     /// the unit circle and 1 on the imaginary axis. No root is found.
     /// Control or background context; allocates.
+    ///
+    /// - Throws: what ``frequencyResponse(at:)`` throws.
     public func groupDelay(at frequencies: [Double]) throws(DSPError) -> [Double?] {
         let response = try frequencyResponse(at: frequencies)
         let numeratorSlope = numerator.derivative

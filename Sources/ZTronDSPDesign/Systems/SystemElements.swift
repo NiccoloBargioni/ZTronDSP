@@ -298,7 +298,7 @@ public struct Section: IIRSystemElement, FIRSystemElement {
     /// The section's zeros, poles and gain, read in closed form. Control or background
     /// context; allocates.
     public func zeroPoleGain(sampleRate: Double) throws(DSPError) -> ZeroPoleGain {
-        SecondOrderSections(sections: [try normalized()]).zeroPoleGain()
+        try SecondOrderSections(sections: [try normalized()]).zeroPoleGain()
     }
 
     /// The numerator, when the denominator is a constant; a section with a pole away from the
@@ -519,7 +519,7 @@ extension SecondOrderSections: IIRSystemElement {
         guard domain == .digital else {
             throw .invalidParameter(stage: .none, parameter: "system", reason: "an analog cascade is not an element of a digital system")
         }
-        return zeroPoleGain()
+        return try zeroPoleGain()
     }
 
     /// Sections are fixed in the `z` plane. Usable on any thread.

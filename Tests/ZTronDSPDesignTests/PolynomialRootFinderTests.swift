@@ -286,17 +286,38 @@ struct PolynomialRootFinderTests {
         }
     }
 
-    @Test func aMultipleRootHasAnInfiniteConditionAndARootAtTheOriginNone() throws {
+    @Test func aMultipleRootHasTheLargestFiniteConditionAndARootAtTheOriginNone() throws {
         let triple = Polynomial(StressFixture.tripleRoot.coefficients)
-        #expect(triple.rootCondition(at: Complex(0.5)) == .infinity)
+        #expect(triple.rootCondition(at: Complex(0.5)) == .greatestFiniteMagnitude)
         expectClose(triple.rootCondition(at: Complex(-0.25)), StressFixture.tripleRoot.largestConditionNumber, .relative(1e-12))
-        #expect(Polynomial([1, -2, 1]).rootCondition(at: Complex(1)) == .infinity)
+        #expect(Polynomial([1, -2, 1]).rootCondition(at: Complex(1)) == .greatestFiniteMagnitude)
         // Roots read from trailing zeros are exact.
         #expect(Polynomial([1, -3, 2, 0]).rootCondition(at: .zero) == 0)
         let conditions = try finder.rootConditions(of: Polynomial([1, -3, 2, 0]))
         #expect(conditions.count == 3 && conditions[2] == 0)
-        // Coefficients that overflow the sum are reported as infinitely ill-conditioned, not NaN.
-        #expect(Polynomial([1e300, 1e300, 1e300]).rootCondition(at: Complex(1e10)) == .infinity)
+        // Coefficients that overflow the sum are reported as larger than can be stated, not NaN.
+        #expect(Polynomial([1e300, 1e300, 1e300]).rootCondition(at: Complex(1e10)) == .greatestFiniteMagnitude)
+    }
+
+    /// Fix cycle 1 of M4a, D1 (A-4, N-3): every condition is a finite number, and one that is
+    /// finite and right is not lost to an overflowing product.
+    @Test func everyConditionIsAFiniteNumber() throws {
+        let largest = Double.greatestFiniteMagnitude
+        // A root that is not a number gave 0, which says "exact"; an infinite one gave ∞.
+        #expect(Polynomial([1, -3, 2]).rootCondition(at: Complex(.nan, 0)) == largest)
+        #expect(Polynomial([1, -3, 2]).rootCondition(at: Complex(.infinity, 0)) == largest)
+        // A coefficient that is not a number makes the sum NaN.
+        #expect(Polynomial([1, .nan, 1]).rootCondition(at: .one) == largest)
+        // A finite sum over a small normal |r|·|p′(r)|: the quotient 5·10³¹⁹ overflows.
+        #expect(Polynomial([1, 0, 1e300]).rootCondition(at: Complex(1e-10)) == largest)
+        // The double root of x² − x + ¼, through the finder and through a transfer function.
+        #expect(try finder.rootConditions(of: Polynomial([1, -1, 0.25])) == [largest, largest])
+        #expect(try TransferFunction(numerator: [1], denominator: [1, -1, 0.25], domain: .digital).poleConditions == [largest, largest])
+        // A well-conditioned root of a polynomial with large coefficients: |r|·|p′(r)| = 2.4·10³⁰⁸
+        // overflows, κ = (r⁴ + 6·10³⁰⁷)/(r·4r³) = 0.5 does not.
+        let root = Complex(pow(6e307, 0.25))
+        let condition = Polynomial([1, 0, 0, 0, -6e307]).rootCondition(at: root)
+        expectClose(condition, 0.5, .relative(1e-12), "x⁴ − 6·10³⁰⁷ at its positive root")
     }
 
     // MARK: Limits and failures

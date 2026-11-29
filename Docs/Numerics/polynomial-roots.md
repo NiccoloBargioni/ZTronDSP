@@ -20,10 +20,10 @@ Fixtures of WP-016 (`StressFixture`), relative error of the worst root under the
 |---|---|---|---|
 | five well-conditioned polynomials | ≤ 15 | 0 (bit-exact) | 1e-10 |
 | `wilkinson20` | 5.4e13 | 7.2e-5 | 1e-3 |
-| `tripleRoot` | ∞ (m = 3) | 3.8e-6 | 1e-4 |
+| `tripleRoot` | larger than can be stated (m = 3; reported as `greatestFiniteMagnitude`) | 3.8e-6 | 1e-4 |
 | `butterworth16Expanded` | 3.8e20 | 0.106 | 0.1 |
 
-The last row does not meet the fixture's figure and cannot. The stored coefficients are the exact expansion rounded to doubles; their exact roots, computed in 120-digit arithmetic, already lie 0.152 from the sixteen poles under the best assignment (two of them outside the unit circle). The test holds the finder to 0.25 and records why. For Wilkinson the same computation gives 4.8e-5: the finder is at the limit of the stored coefficients.
+The last row does not meet the fixture's figure and cannot. The stored coefficients are the exact expansion rounded to doubles; their exact roots, computed in 120-digit arithmetic, already lie 0.152 from the sixteen poles under the best assignment (five of them outside the unit circle: |z| = 1.0325 twice, 1.0543 twice and 1.0603). The test holds the finder to 0.25 and records why. For Wilkinson the same computation gives 4.8e-5: the finder is at the limit of the stored coefficients.
 
 Without the mitigations: roots of size 1e-4 with neither balance nor polish are off by 1.65 (relative); Wilkinson without polish by 9.9e-3.
 

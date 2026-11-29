@@ -22,7 +22,8 @@ extension ZeroPoleGain {
     ///
     /// - Throws: `DSPError.unsupportedConfiguration` for an analog system;
     ///   `DSPError.invalidParameter` when a value is not finite or the zeros or poles are not
-    ///   closed under conjugation.
+    ///   closed under conjugation, and (`system`) when a coefficient of a section lies beyond
+    ///   the range of a double, which finite roots and a finite gain can give.
     public func secondOrderSections() throws(DSPError) -> SecondOrderSections {
         guard domain == .digital else {
             throw .unsupportedConfiguration(reason: "second-order sections are formed for a digital system; an analog system of odd order has a first-order factor that a section with a0 = 1 cannot hold")
@@ -80,6 +81,12 @@ extension ZeroPoleGain {
         // The gain goes into the first section.
         let head = sections[0]
         sections[0] = .init(b0: gain * head.b0, b1: gain * head.b1, b2: gain * head.b2, a1: head.a1, a2: head.a2)
+        // Finite roots and gain can still give a coefficient beyond the range of a double: a
+        // section is what the kernel runs, so it must be made of doubles.
+        for (index, section) in sections.enumerated() where !section.coefficients.allSatisfy(\.isFinite) {
+            throw .invalidParameter(stage: .none, parameter: "system",
+                                    reason: "a coefficient of section \(index) lies beyond the range of a double: \(section.coefficients)")
+        }
         return SecondOrderSections(sections: sections, domain: .digital)
     }
 }

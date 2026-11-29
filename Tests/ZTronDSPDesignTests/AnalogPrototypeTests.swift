@@ -39,6 +39,16 @@ struct AnalogPrototypeTests {
         }
     }
 
+    /// B-BL-5: `buttap.json`, the generator of `scipy.signal.buttap` alone (orders 1 … 20), read
+    /// by a test: poles by the best assignment, and the gain, within 1e-9 relative (STG-2).
+    @Test func theButterworthPrototypeMatchesButtap() throws {
+        let file = try Golden.butterworth.get()
+        #expect(file.cases.count == 20)
+        for golden in file.cases {
+            try compare(try AnalogPrototype.butterworth(order: try golden.integer("order")), golden, "WP-405 Butterworth against buttap")
+        }
+    }
+
     @Test func chebyshev1MatchesTheOracleOverTheGrid() throws {
         let golden = try cases("chebyshev1")
         #expect(golden.count == 12 * 3)

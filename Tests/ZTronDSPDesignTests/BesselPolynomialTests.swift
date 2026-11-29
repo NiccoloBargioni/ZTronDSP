@@ -105,12 +105,17 @@ struct BesselPolynomialTests {
         let worstCondition = try #require(roots.map { polynomial.rootCondition(at: $0) }.max())
         Measurements.shared.record("WP-410 Bessel order 25, largest root condition number (hazard)", worstCondition, bound: 1e16)
         #expect(worstCondition > 1e12, "the roots are ill-conditioned: κ = \(worstCondition)")
+        // The forward error, which κ·ε does not bound (about 7·10⁻³ here): each root against the
+        // oracle's delay-normalised pole (`bessel-n25-delay`), matched by the best assignment.
+        let prototypes = try Golden.prototypes.get()
+        let golden = try #require(prototypes.cases.first { $0.name == "bessel-n25-delay" })
+        expectRootsClose(roots, try golden.complexes("poles"), relative: 1e-12, "BesselPolynomial.roots(order: 25) against bessel-n25-delay",
+                         measure: "WP-410 Bessel order 25, forward error of the roots against bessel-n25-delay, relative")
         // One Newton step in extended precision from the returned root does not move it by
         // more than a few units in the last place: the root is converged to working precision.
         for root in roots {
-            #expect(BesselPolynomial.relativeResidual(order: order, at: root) * worstCondition < 1e-12 * worstCondition)
             #expect(BesselPolynomial.relativeResidual(order: order, at: root) <= 4 * Double.ulpOfOne,
-                    "a residual of \(BesselPolynomial.relativeResidual(order: order, at: root)) leaves κ·residual above the golden tolerance")
+                    "a residual above 4ε: the root is not converged to working precision")
         }
     }
 

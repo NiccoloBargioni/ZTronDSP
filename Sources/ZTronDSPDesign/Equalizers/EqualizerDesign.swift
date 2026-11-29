@@ -107,11 +107,12 @@ public struct EqualizerDesign: Hashable, Sendable {
     /// N·6.02 dB per octave for order N, with the remarks that apply to a digital band-pass.
     /// Control or background context; allocates.
     ///
-    /// - Throws: what `RollOff.order(rounding:)` throws for a slope that is not a whole
-    ///   number of orders under `rounding`, and what the initialiser by order throws.
+    /// - Throws: what `RollOff.order(rounding:)` throws: for a slope that is not a whole
+    ///   number of orders under `rounding`, what a rule of your own throws, or an order it
+    ///   gives outside 1 … 4 096; and what the initialiser by order throws.
     public static func bandBoost(
         center: Double, gain: Amplification, bandwidth: Bandwidth, rollOff: RollOff,
-        rounding: RollOffRounding = .exact(), sampleRate: Double
+        rounding: some RollOffRounding = .exact(), sampleRate: Double
     ) throws(DSPError) -> EqualizerDesign {
         try bandBoost(center: center, gain: gain, bandwidth: bandwidth, order: try rollOff.order(rounding: rounding), sampleRate: sampleRate)
     }
@@ -173,7 +174,7 @@ public struct EqualizerDesign: Hashable, Sendable {
         let a2 = (amplitude + 1) + sign * (amplitude - 1) * cosine - edge
         let section = SecondOrderSections.Section(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
         let sections = SecondOrderSections(sections: [section])
-        return EqualizerDesign(zeroPoleGain: sections.zeroPoleGain(), secondOrderSections: sections)
+        return EqualizerDesign(zeroPoleGain: try sections.zeroPoleGain(), secondOrderSections: sections)
     }
 
     // MARK: Internals

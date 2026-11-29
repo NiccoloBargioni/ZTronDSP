@@ -219,6 +219,40 @@ struct ResponseValueTests {
         #expect(try fir.taps(sampleRate: rate) == FIRDesign(.windowedSinc(), .bandPass(from: 300, to: 3_400), length: 101, sampleRate: rate).taps)
         #expect(thrownError { _ = try fir.zeroPoleGain(sampleRate: rate) }?.invalidParameterName == "method")
     }
+
+    /// The high-pass and the band-stop as elements of a system, as the low-pass and the
+    /// band-pass are above (COV-3 of `ResponseStages.swift`, fix cycle 1 of M4a). It pins
+    /// properties; no line is claimed.
+    @Test func theHighPassAndTheBandStopAreElementsOfASystemAsTheOthersAre() throws {
+        let iir = BandStop(.butterworth, from: .hertz(300), to: .hertz(3_400), order: 3)
+        #expect(try iir.zeroPoleGain(sampleRate: rate)
+            == (try IIRDesign(.butterworth, .bandStop(from: 300, to: 3_400), order: 3, domain: .digital(sampleRate: rate))).zeroPoleGain)
+        let fir = BandStop(.windowedSinc(), from: .hertz(300), to: .hertz(3_400), length: 101)
+        #expect(thrownError { _ = try fir.zeroPoleGain(sampleRate: rate) }?.invalidParameterName == "method")
+        // What depends on the rate: a frequency in hertz does, one relative to the rate does not.
+        #expect(HighPass(.butterworth, cutoff: .hertz(90), order: 2).dependsOnSampleRate)
+        #expect(!HighPass(.butterworth, cutoff: .fractionOfNyquist(0.1), order: 2).dependsOnSampleRate)
+        #expect(BandStop(.butterworth, from: .hertz(300), to: .hertz(900), order: 2).dependsOnSampleRate)
+        #expect(!BandStop(.butterworth, from: .normalized(0.01), to: .normalized(0.02), order: 2).dependsOnSampleRate)
+    }
+
+    /// A size of the other kind of filter is refused when the core is resolved (COV-3 of
+    /// `ResponseCore.swift`, fix cycle 1 of M4a). No public initialiser makes one: a family
+    /// takes an order, a roll-off or a scheme, a method a length, a slope or a scheme. So the
+    /// core is built directly. It pins a property; no line is claimed.
+    @Test func aCoreSizedForTheOtherKindOfFilterIsRefused() {
+        let edges: [Frequency] = [.hertz(1_000)]
+        let iirSizes: [ResponseCore.Size] = [.length(31, transition: nil), .slope(.order(4), attenuation: .decibels(60))]
+        for size in iirSizes {
+            let core = ResponseCore(.lowPass, family: .butterworth, edges: edges, size: size)
+            #expect(refusal { try core.resolve(sampleRate: rate) } == "family: a length is not a way to size an IIR filter", "\(size)")
+        }
+        let firSizes: [ResponseCore.Size] = [.order(4), .rollOff(.order(4), rounding: .nearest)]
+        for size in firSizes {
+            let core = ResponseCore(.lowPass, method: .windowedSinc(), edges: edges, size: size)
+            #expect(refusal { try core.resolve(sampleRate: rate) } == "method: an order is not a way to size an FIR filter", "\(size)")
+        }
+    }
 }
 
 /// WP-431b. Equaliser values `BandBoost`, `LowShelf`, `HighShelf`. Acceptance: each resolves

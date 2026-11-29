@@ -14,6 +14,13 @@ import ZTronDSPCore
 /// its complement `mc = 1 − m`. Passing both is what keeps them accurate at either end:
 /// near `m = 1` the complement carries the digits that `1 − m` would lose.
 ///
+/// **Domain.** The functions are called with `m` in [0, 1], its complement exact (`1 − m`
+/// for a parameter known directly, or computed alongside it, never rounded from a different
+/// value), and finite arguments. They do not check: their callers, the elliptic prototype
+/// and the elliptic order estimate, validate the ripple, the attenuation and the order
+/// first, and so pass a parameter in range. Outside the domain the results are not
+/// specified.
+///
 /// A hook for the package's own tests and for the design code; allocation is limited to the
 /// short modulus sequence. Usable on any thread.
 enum EllipticFunctions {
@@ -75,7 +82,8 @@ enum EllipticFunctions {
     ///
     /// The complement is computed the same way from the complementary nome
     /// `q′ = exp(π² / ln q)`, never as `1 − m`, so it stays accurate when the solution is
-    /// close to 1 (a high order). Both series are summed to convergence.
+    /// close to 1 (a high order). Both series are summed to convergence. Called with
+    /// `0 < m₁ < 1` and an order of at least 1, which the elliptic prototype checks first.
     /// Usable on any thread.
     static func degreeEquation(order: Int, m1: Double) -> (m: Double, complement: Double) {
         let ratio = complementaryIntegral(m: m1) / completeIntegral(m: m1)   // K′(m₁) / K(m₁)

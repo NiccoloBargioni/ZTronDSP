@@ -63,13 +63,25 @@ public struct IIRDesign: Hashable, Sendable {
     ///
     /// For a band-pass or a band-stop, `order` is the order of the prototype; the filter has
     /// twice as many poles. A digital design pre-warps its edges, so they land exactly where
-    /// they were asked for. Control or background context; allocates.
+    /// they were asked for.
+    ///
+    /// The gain is carried through the frequency transformation and the bilinear transform
+    /// as one product whose significand and power of two are kept apart, and rounded to a
+    /// double once, at the end: a design is refused only when its own gain lies outside the
+    /// range of a double, never for an intermediate value, and a subnormal gain is returned.
+    /// Control or background context; allocates.
     ///
     /// - Throws: `DSPError.invalidParameter` for an order the family does not design, an
     ///   edge that is not positive and finite (or, for a digital design, not below half the
     ///   sample rate), band edges that are not ascending, or a sample rate that is not
-    ///   positive and finite; `DSPError.unsupportedConfiguration` beyond what a family
-    ///   implements.
+    ///   positive and finite; `response` when the product of a band's edges (on the analog
+    ///   axis, after pre-warping) is not a normal double, so that the band has no centre;
+    ///   `order` when the gain of the design lies beyond the range of a double or, not being
+    ///   zero, below the smallest positive double (no filter of that order with these edges
+    ///   can be written as zeros, poles and a gain; the reason names the size of the gain);
+    ///   what `ZeroPoleGain.transformed(by:)` and `ZeroPoleGain.bilinear(sampleRate:)` throw
+    ///   for a prototype they refuse; `DSPError.unsupportedConfiguration` beyond what a
+    ///   family implements.
     public init(_ family: some FilterFamily, _ response: FilterResponse, order: Int, domain: Domain) throws(DSPError) {
         self.family = AnyStrategy(family)
         self.response = response
@@ -87,9 +99,12 @@ public struct IIRDesign: Hashable, Sendable {
     ///   skirt. Exact.
     /// - **The same, digital high-pass:** the slope towards 0 Hz. Exact.
     /// - **The same, digital low-pass, and the upper skirt of a digital band-pass:** the
-    ///   slope well below the Nyquist frequency: within ±0.5 dB per octave in octaves that
-    ///   end at or below a thirty-second of the sample rate. The bilinear transform puts the
-    ///   zeros at the Nyquist frequency, so the skirt steepens towards it.
+    ///   slope well below the Nyquist frequency. The bilinear transform puts the n zeros at
+    ///   the Nyquist frequency, so the skirt steepens towards it: in the octave that ends at
+    ///   f it is steeper than n·6.02 dB by about 2.17·n·(π·f/fs)² dB. It is within ±0.5 dB
+    ///   per octave in octaves that end at or below a thirty-second of the sample rate for an
+    ///   order up to 23, and at or below fs/(7·√n) for a higher order (CR-030), where the
+    ///   prototype's skirt has reached its asymptote.
     /// - **Band-pass:** the slope of each skirt; the filter has twice the order.
     /// - **Band-stop:** a notch has no asymptotic skirt. The roll-off only sets the order of
     ///   the prototype.
@@ -99,11 +114,12 @@ public struct IIRDesign: Hashable, Sendable {
     ///
     /// Control or background context; allocates.
     ///
-    /// - Throws: what `RollOff.order(rounding:)` throws for a slope that is not a whole
-    ///   number of orders under `rounding`, and what the initialiser by order throws.
+    /// - Throws: what `RollOff.order(rounding:)` throws: for a slope that is not a whole
+    ///   number of orders under `rounding`, what a rule of your own throws, or an order it
+    ///   gives outside 1 … 4 096; and what the initialiser by order throws.
     public init(
         _ family: some FilterFamily, _ response: FilterResponse, rollOff: RollOff,
-        rounding: RollOffRounding = .exact(), domain: Domain
+        rounding: some RollOffRounding = .exact(), domain: Domain
     ) throws(DSPError) {
         try self.init(family, response, order: try rollOff.order(rounding: rounding), domain: domain)
     }
@@ -150,6 +166,14 @@ public struct IIRDesign: Hashable, Sendable {
     /// The cascade the run-time kernel takes, paired by the nearest rule with the poles
     /// closest to the unit circle last. Control or background context; allocates.
     ///
+    /// **Known limit** (`iir-design-digital.md`): the sections are as accurate as their
+    /// rounded coefficients, which an edge within a few hertz of 0 Hz, or a hundredth of a
+    /// hertz of the Nyquist frequency, makes coarse. For a Butterworth low-pass at 48 kHz
+    /// their level at 0 Hz misses 1 by 1.8·10⁻² at order 16 and 2.2·10⁻³ at order 2 for an
+    /// edge at 10⁻³ Hz; at order 8 by 4.2·10⁻³, 2.1·10⁻⁵, 8.2·10⁻⁷ and 1.6·10⁻⁹ for edges at
+    /// 10⁻³, 10⁻², 0.1 and 1 Hz; and at order 16 and 23 999.99 Hz their level at the edge
+    /// misses −3 dB by 2.4·10⁻⁸ relative. ``zeroPoleGain`` is within 4·10⁻⁹ in every case.
+    ///
     /// - Throws: `DSPError.unsupportedConfiguration` for an analog design.
     public var secondOrderSections: SecondOrderSections {
         get throws(DSPError) { try zeroPoleGain.secondOrderSections() }
@@ -182,9 +206,15 @@ public struct IIRDesign: Hashable, Sendable {
             // normalisation: 2·fs·tan(π·f/fs) with the edge as a fraction of Nyquist.
             edges = edges.map { 4 * tan(Double.pi * (2 * $0 / sampleRate) / 2) }
         }
+        // The centre of a band is the geometric mean of its edges. Their product must be a
+        // normal double: edges near 10⁻²⁰⁰ or 10²⁰⁰ rad/s would give a centre of 0 or ∞.
+        let product = response.isBand ? edges[0] * edges[1] : 1
         if response.isBand {
             guard edges[0] < edges[1] else {
                 throw .invalidParameter(stage: .none, parameter: parameter, reason: "the lower edge of a band must lie below its upper edge")
+            }
+            guard product.isNormal else {
+                throw .invalidParameter(stage: .none, parameter: parameter, reason: "the product of the band's edges, \(edges[0]) and \(edges[1]) rad/s, leaves the range of a double")
             }
         }
 
@@ -192,14 +222,22 @@ public struct IIRDesign: Hashable, Sendable {
         switch response {
         case .lowPass: transformation = .lowPass(cutoff: edges[0])
         case .highPass: transformation = .highPass(cutoff: edges[0])
-        case .bandPass: transformation = .bandPass(center: (edges[0] * edges[1]).squareRoot(), bandwidth: edges[1] - edges[0])
-        case .bandStop: transformation = .bandStop(center: (edges[0] * edges[1]).squareRoot(), bandwidth: edges[1] - edges[0])
+        case .bandPass: transformation = .bandPass(center: product.squareRoot(), bandwidth: edges[1] - edges[0])
+        case .bandStop: transformation = .bandStop(center: product.squareRoot(), bandwidth: edges[1] - edges[0])
         }
 
-        let analog = try family.prototype(order: order).transformed(by: transformation)
+        // The gain is carried from the transformation into the bilinear transform with its
+        // power of two kept apart, and rounded once: a digital design's analog gain is never
+        // rounded, so it may lie beyond the range of a double where the digital gain does not.
+        let analog = try family.prototype(order: order).scaledTransformation(by: transformation)
+        let design: (zeros: [Complex], poles: [Complex], gain: ScaledComplex)
         switch domain {
-        case .analog: return analog
-        case .digital: return try analog.bilinear(sampleRate: 2)
+        case .analog: design = analog
+        case .digital: design = try ZeroPoleGain.scaledBilinear(zeros: analog.zeros, poles: analog.poles, gain: analog.gain, sampleRate: 2)
         }
+        let gain = try design.gain.roundedOrRefused(
+            "the gain of the design", parameter: "order",
+            consequence: "no filter of order \(order) with these edges can be written as zeros, poles and a gain")
+        return ZeroPoleGain(zeros: design.zeros, poles: design.poles, gain: gain.real, domain: domain.system)
     }
 }

@@ -9,6 +9,7 @@ import ZTronDSPTesting
 /// The golden files of this target, each parsed once.
 enum Golden {
     static let prototypes = Result { try GoldenFile(named: "analog_prototypes", in: .module) }
+    static let butterworth = Result { try GoldenFile(named: "buttap", in: .module) }
     static let ellipticFunctions = Result { try GoldenFile(named: "elliptic_functions", in: .module) }
     static let transformations = Result { try GoldenFile(named: "frequency_transformations", in: .module) }
     static let sectionPairing = Result { try GoldenFile(named: "section_pairing", in: .module) }
@@ -244,6 +245,20 @@ func thrownError(_ body: () throws -> Void) -> DSPError? {
         return error
     } catch {
         return nil
+    }
+}
+
+/// `"<parameter>: <reason>"` of the `invalidParameter` a call throws, or what it did instead:
+/// `"returned <value>"`, or the other error it threw. A failed expectation on it shows the value
+/// that was returned where a refusal was expected.
+func refusal(_ body: () throws -> Any) -> String {
+    do {
+        return "returned \(try body())"
+    } catch let error as DSPError {
+        guard case .invalidParameter(_, let parameter, let reason) = error else { return "threw \(error)" }
+        return "\(parameter): \(reason)"
+    } catch {
+        return "threw \(error)"
     }
 }
 

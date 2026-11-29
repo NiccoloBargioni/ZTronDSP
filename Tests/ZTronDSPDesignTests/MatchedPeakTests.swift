@@ -224,7 +224,7 @@ struct MatchedPeakTests {
                 #expect(pole.magnitude < 1, "\(band.name): pole \(pole)")
             }
             #expect(try system.isStable && band.design.secondOrderSections.sections.count == 1, "\(band.name)")
-            #expect(band.design.secondOrderSections.stabilityMargin > 0, "\(band.name)")
+            #expect(try band.design.secondOrderSections.stabilityMargin > 0, "\(band.name)")
             // The zeros of a boost are the poles of the same cut: inside the unit circle too.
             #expect(system.zeros.allSatisfy { $0.magnitude < 1 }, "\(band.name): zeros \(system.zeros)")
         }

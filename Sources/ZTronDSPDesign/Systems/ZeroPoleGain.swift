@@ -9,10 +9,11 @@ import ZTronDSPCore
 /// transform all act on the roots, so a design never passes through polynomial coefficients
 /// (REAL-1).
 ///
-/// Construction never fails. A system with real coefficients has zeros and poles that are
-/// real or come in conjugate pairs; the conversions that need this (to coefficients, to
-/// sections) check it and throw. An immutable value, usable on any thread; its analysis
-/// allocates (see `LTISystem`).
+/// Construction never fails, and the stored zeros, poles and gain are what the caller gave. A
+/// system with real coefficients has zeros and poles that are real or come in conjugate
+/// pairs; the conversions that need this (to coefficients, to sections) check it and throw.
+/// The analysis refuses a zero, a pole or a gain that is not finite (NUM-1). An immutable
+/// value, usable on any thread; its analysis allocates (see `LTISystem`).
 public struct ZeroPoleGain: LTISystem, Hashable, Sendable {
     /// The zeros, with their multiplicity. Usable on any thread.
     public let zeros: [Complex]
@@ -82,13 +83,19 @@ public struct ZeroPoleGain: LTISystem, Hashable, Sendable {
 
     /// The product over the zeros and poles, numerator and denominator factors alternating.
     /// Control or background context; allocates.
+    ///
+    /// - Throws: `DSPError.invalidParameter` for a frequency that is not finite, and
+    ///   (`zeros`, `poles` or `gain`, in that order) for a value that is not finite.
     public func frequencyResponse(at frequencies: [Double]) throws(DSPError) -> [Complex] {
         try LTIAnalysis.validate(frequencies)
+        try LTIAnalysis.requireFinite(zeros: zeros, poles: poles, gain: gain)
         return LTIAnalysis.response(zeros: zeros, poles: poles, gain: gain, domain: domain, at: frequencies)
     }
 
     /// A sum over the zeros and poles; `nil` where the delay is undefined. Control or background
     /// context; allocates.
+    ///
+    /// - Throws: what ``frequencyResponse(at:)`` throws.
     public func groupDelay(at frequencies: [Double]) throws(DSPError) -> [Double?] {
         let response = try frequencyResponse(at: frequencies)
         let delays = LTIAnalysis.groupDelay(zeros: zeros, poles: poles, domain: domain, at: frequencies)

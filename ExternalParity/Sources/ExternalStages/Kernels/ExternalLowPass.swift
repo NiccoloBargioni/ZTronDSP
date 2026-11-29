@@ -114,7 +114,7 @@ public struct ExternalLowPass: SequenceStage {
         let design = try ExternalLowPass.design(try family(), cutoff: hertz, order: order, sampleRate: context.environment.sampleRate)
         let sections = try design.secondOrderSections
         guard !sections.sections.isEmpty else { return }
-        let margin = sections.stabilityMargin
+        let margin = try sections.stabilityMargin
         guard margin > 0 else { throw DSPError.unstableDesign(maxPoleRadius: 1 - margin) }
         // The gain is spread over the sections, so that each works at the level of the signal
         // and RT-6 clears nothing that carries it.

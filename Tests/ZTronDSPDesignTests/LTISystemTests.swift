@@ -21,13 +21,13 @@ struct LTISystemRootsTests {
             // Sections: closed form per section, no root finder. (The pairing of an odd order
             // adds a zero and a pole at the origin, which cancel again on reading.)
             let sections = try item.design.secondOrderSections
-            expectRootsClose(sections.poles, system.poles, relative: 1e-12, "\(item.golden.name): poles from sections",
+            expectRootsClose(try sections.poles, system.poles, relative: 1e-12, "\(item.golden.name): poles from sections",
                              measure: "WP-428a poles read from sections, relative")
             // A double zero at ±1 read from b = [1, ±2, 1] is exact; a quadruple one is not a
             // property of the reading but of the pairing, which keeps them in pairs.
-            expectRootsClose(sections.zeros, system.zeros, relative: 1e-12, "\(item.golden.name): zeros from sections",
+            expectRootsClose(try sections.zeros, system.zeros, relative: 1e-12, "\(item.golden.name): zeros from sections",
                              measure: "WP-428a zeros read from sections, relative")
-            expectClose(sections.gain, system.gain, .relative(1e-13), "\(item.golden.name): gain from sections")
+            expectClose(try sections.gain, system.gain, .relative(1e-13), "\(item.golden.name): gain from sections")
         }
     }
 
@@ -74,17 +74,18 @@ struct LTISystemRootsTests {
         #expect(try coefficients.isStable == false)
         #expect(try coefficients.stabilityMargin == 0)
         let section = SecondOrderSections(sections: [.init(b0: 1, b1: 0, b2: 0, a1: -1, a2: 0)])
-        #expect(section.poles == [Complex(1)] && section.zeros == [.zero])
+        #expect(try section.poles == [Complex(1)])
+        #expect(try section.zeros == [.zero])
         #expect(try section.isStable == false)
-        #expect(section.stabilityMargin == 0)
+        #expect(try section.stabilityMargin == 0)
 
         // An undamped resonator: a conjugate pair exactly on the circle, written as a section
         // with a2 = 1. The radius is read as √a2 and is exactly 1 at every angle.
         for angle in [0.1, 1.0, Double.pi / 3, 2.5] {
             let resonator = SecondOrderSections(sections: [.init(b0: 1, b1: 0, b2: 0, a1: -2 * cos(angle), a2: 1)])
-            #expect(resonator.stabilityMargin == 0, "angle \(angle)")
+            #expect(try resonator.stabilityMargin == 0, "angle \(angle)")
             #expect(try resonator.isStable == false)
-            let poles = resonator.poles
+            let poles = try resonator.poles
             #expect(poles.count == 2 && poles[0] == poles[1].conjugate)
             expectClose(poles[0].phase, angle, .relative(1e-14))
             expectClose(poles[0].magnitude, 1, .relative(1e-15))
@@ -126,16 +127,18 @@ struct LTISystemRootsTests {
 
         // An analog cascade: 1/(s² + 2s + 5) · 2(s² + 9)/(s² + 0.5s + 0)… written with its sections.
         let cascade = SecondOrderSections(sections: [.init(b0: 0, b1: 0, b2: 1, a1: 2, a2: 5), .init(b0: 2, b1: 0, b2: 18, a1: 0.5, a2: 0.0625)], domain: .analog)
-        #expect(cascade.poles.count == 4 && cascade.zeros == [Complex(0, 3), Complex(0, -3)] && cascade.gain == 2)
+        #expect(try cascade.poles == [Complex(-1, 2), Complex(-1, -2), Complex(-0.25), Complex(-0.25)], "in closed form, exactly")
+        #expect(try cascade.zeros == [Complex(0, 3), Complex(0, -3)])
+        #expect(try cascade.gain == 2)
         #expect(try cascade.isStable)
-        #expect(cascade.stabilityMargin == 0.25, "a double pole at −0.25")
+        #expect(try cascade.stabilityMargin == 0.25, "a double pole at −0.25")
 
         // On the axis, and beyond it.
         let integrator = ZeroPoleGain(zeros: [], poles: [.zero], gain: 1, domain: .analog)
         #expect(try integrator.isStable == false && integrator.stabilityMargin == 0)
         let oscillator = SecondOrderSections(sections: [.init(b0: 0, b1: 0, b2: 1, a1: 0, a2: 4)], domain: .analog)
-        #expect(oscillator.poles == [Complex(0, 2), Complex(0, -2)])
-        #expect(oscillator.stabilityMargin == 0)
+        #expect(try oscillator.poles == [Complex(0, 2), Complex(0, -2)])
+        #expect(try oscillator.stabilityMargin == 0)
         #expect(try oscillator.isStable == false)
         let growing = ZeroPoleGain(zeros: [Complex(1)], poles: [Complex(0.25, 3), Complex(0.25, -3)], gain: 1, domain: .analog)
         #expect(try growing.isStable == false && growing.stabilityMargin == -0.25)
@@ -172,13 +175,14 @@ struct LTISystemRootsTests {
         let analogGain = ZeroPoleGain(zeros: [], poles: [], gain: 3, domain: .analog)
         #expect(try analogGain.isStable && analogGain.stabilityMargin == .greatestFiniteMagnitude)
         let fir = SecondOrderSections(sections: [.init(b0: 0.25, b1: 0.5, b2: 0.25, a1: 0, a2: 0)])
-        #expect(fir.poles == [.zero, .zero] && fir.stabilityMargin == 1)
-        #expect(SecondOrderSections(sections: []).stabilityMargin == 1)
-        #expect(SecondOrderSections(sections: [], domain: .analog).stabilityMargin == .greatestFiniteMagnitude)
-        #expect(SecondOrderSections(sections: [.init(b0: 2, b1: 0, b2: 0, a1: 0, a2: 0)], domain: .analog).stabilityMargin == .greatestFiniteMagnitude)
+        #expect(try fir.poles == [.zero, .zero])
+        #expect(try fir.stabilityMargin == 1)
+        #expect(try SecondOrderSections(sections: []).stabilityMargin == 1)
+        #expect(try SecondOrderSections(sections: [], domain: .analog).stabilityMargin == .greatestFiniteMagnitude)
+        #expect(try SecondOrderSections(sections: [.init(b0: 2, b1: 0, b2: 0, a1: 0, a2: 0)], domain: .analog).stabilityMargin == .greatestFiniteMagnitude)
         // An analog section with a real pole pair.
         let overdamped = SecondOrderSections(sections: [.init(b0: 0, b1: 0, b2: 1, a1: 5, a2: 4)], domain: .analog)
-        #expect(overdamped.stabilityMargin == 1)
+        #expect(try overdamped.stabilityMargin == 1)
     }
 
     @Test func aConformerOnlyNeedsItsRoots() throws {
@@ -361,6 +365,53 @@ struct LTISystemResponseTests {
         expectClose(try integrator.magnitudeResponse(at: [4])[0], 0.25, .relative(1e-15))
     }
 
+    @Test func theResponseBesideAPoleOnTheUnitCircleIsRight() throws {
+        // 1/(1 − 2z⁻¹ + z⁻²): a double pole at z = 1. Its expanded denominator cancels beside the
+        // pole and rounds to 0 at ω = 10⁻⁹; the value there is −e^{jω}/(4·sin²(ω/2)) ≈ −10¹⁸.
+        let section = SecondOrderSections(sections: [.init(b0: 1, b1: 0, b2: 0, a1: -2, a2: 1)])
+        let forms: [(String, any LTISystem)] = [("sections", section), ("zeros and poles", try section.zeroPoleGain())]
+        let frequencies = [1e-9, 1e-6, 1e-3]
+        for (form, system) in forms {
+            let response = try system.frequencyResponse(at: frequencies)
+            for (frequency, value) in zip(frequencies, response) {
+                let half = sin(frequency / 2)
+                let expected = Complex(magnitude: 1, phase: frequency) * (-1 / (4 * half * half))
+                let error = (value - expected).magnitude / expected.magnitude
+                #expect(error <= 1e-8, "\(form) at ω = \(frequency): \(value), where \(expected) is right")
+                Measurements.shared.record("WP-429 D6 response beside a double pole on the unit circle, relative (\(form))", error, bound: 1e-8)
+            }
+        }
+    }
+
+    @Test func aLongCascadeIsEvaluatedWithoutOverflow() throws {
+        // 400 sections of gain 10, then 400 of gain 0.1: the response is 1 everywhere, and the
+        // running product of doubles leaves the range of a double half way.
+        let cascade = SecondOrderSections(sections:
+            [SecondOrderSections.Section](repeating: .init(b0: 10, b1: 0, b2: 0, a1: 0, a2: 0), count: 400)
+            + [SecondOrderSections.Section](repeating: .init(b0: 0.1, b1: 0, b2: 0, a1: 0, a2: 0), count: 400))
+        let forms: [(String, any LTISystem)] = [("sections", cascade), ("zeros and poles", try cascade.zeroPoleGain())]
+        for (form, system) in forms {
+            let response = try system.frequencyResponse(at: [0, 0.5, 2, .pi])
+            let worst = response.map { ($0 - .one).magnitude }.max() ?? .infinity
+            #expect(worst <= 1e-12, "\(form): \(response)")
+            Measurements.shared.record("WP-429 D6 800 sections of gain 10 and 0.1, |H − 1| (\(form))", worst, bound: 1e-12)
+        }
+    }
+
+    @Test func anAnalogResponseWhoseFactorsLeaveTheRangeIsRight() throws {
+        // 10³⁰⁰·(s + 10¹⁰⁰)/(s + 10¹¹⁰) at s = 0 is 10²⁹⁰; its running product of doubles is ∞.
+        let system = ZeroPoleGain(zeros: [Complex(-1e100)], poles: [Complex(-1e110)], gain: 1e300, domain: .analog)
+        let response = try system.frequencyResponse(at: [0])
+        expectClose(response[0].real, 1e290, .relative(1e-14), "H(0)")
+        #expect(response[0].imaginary == 0)
+        Measurements.shared.record("WP-429 D6 analog response whose factors leave the range, relative", abs(response[0].real - 1e290) / 1e290, bound: 1e-14)
+        // A value beyond the range is reported as at a pole; one below it is 0.
+        let huge = ZeroPoleGain(zeros: [Complex(-1e200)], poles: [Complex(-1e-200)], gain: 1e10, domain: .analog)
+        #expect(try huge.frequencyResponse(at: [0]) == [Complex(.greatestFiniteMagnitude, 0)])
+        let tiny = ZeroPoleGain(zeros: [Complex(-1e-200)], poles: [Complex(-1e200)], gain: 1e-10, domain: .analog)
+        #expect(try tiny.frequencyResponse(at: [0]) == [.zero])
+    }
+
     @Test func aFrequencyThatIsNotFiniteIsATypedError() throws {
         let system = try IIRDesign(.butterworth, .lowPass(cutoff: 3_000), order: 3, domain: .digital(sampleRate: 48_000))
         let forms: [any LTISystem] = [system.zeroPoleGain, try system.secondOrderSections, try system.transferFunction]
@@ -493,7 +544,7 @@ struct LTISystemGroupDelayTests {
     @Test func aPointOnAUnitCircleZeroIsReportedUndefined() throws {
         // [0.25, 0.5, 0.25] has a double zero at z = −1: the Nyquist frequency.
         let section = SecondOrderSections(sections: [.init(b0: 0.25, b1: 0.5, b2: 0.25, a1: 0, a2: 0)])
-        let forms: [any LTISystem] = [section, section.zeroPoleGain(), TransferFunction.differenceEquation(b: [0.25, 0.5, 0.25], a: [1])]
+        let forms: [any LTISystem] = [section, try section.zeroPoleGain(), TransferFunction.differenceEquation(b: [0.25, 0.5, 0.25], a: [1])]
         for system in forms {
             let delays = try system.groupDelay(at: [0, 1, .pi])
             #expect(delays[0] != nil && delays[1] != nil, "\(type(of: system))")

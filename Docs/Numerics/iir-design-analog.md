@@ -10,7 +10,7 @@ Search of §7.3, made afterwards with network access on 2026-11-15: see `currenc
 
 1. Expanding the design into coefficients is ill-conditioned for clustered poles (a narrow band, a high order).
 2. A band transformation sends each prototype root r to r ± √(r² − ω₀²). For a band that is wide against its centre the smaller of the two is a difference of nearly equal numbers: its relative error grows as (bandwidth/ω₀)².
-3. Gains are ratios of products of the roots.
+3. The gain is a ratio of two products of n factors each, whose partial values leave the range of a double at high orders even when the result does not.
 
 ## Measured behaviour
 
@@ -22,8 +22,9 @@ Search of §7.3, made afterwards with network access on 2026-11-15: see `currenc
 
 - The whole chain acts on zeros and poles; the coefficient form is produced only on request, from the finished roots.
 - Of the two images of a root the larger is formed directly and the smaller as ω₀² divided by it.
+- The range of the centre: ω₀² must be a normal double, so a centre lies between about 1.5·10⁻¹⁵⁴ and 1.3·10¹⁵⁴ rad/s. Outside it ω₀² under- or overflows and the smaller images would come back as 0 or ∞, so `transformed(by:)` refuses such a centre as `center`, and `IIRDesign` refuses band edges whose product (ω₀²) is not a normal double as `response`, before a centre of 0 or ∞ is formed (fix cycle 1 of M4a, D9; `ExtremeInputTests.theBandTransformationsRefuseOrDesign` and `anAnalogDesignRefusesOrDesigns`).
 - Zeros at infinity are placed exactly: at the origin for a high-pass and a band-pass, at ±jω₀ for a band-stop.
-- Gain ratios are accumulated with alternating factors.
+- The gain is formed as one product whose significand and power of two are kept apart (`ScaledProduct.swift`), and rounded once: a gain is refused only when its exact value lies outside the range of a double. A subnormal gain is returned.
 
 ## Stress test
 

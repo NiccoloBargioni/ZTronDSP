@@ -1,3 +1,4 @@
+import Accelerate   // for the C maths library only: no LAPACK is called outside LinearAlgebra/ (LA-1)
 import ZTronDSPCore
 
 /// Closed forms for polynomials of degree two and below. A second-order section's zeros and
@@ -13,13 +14,15 @@ enum QuadraticRoots {
         if a == 0 {
             return b == 0 ? [] : [Complex(-c / b)]
         }
-        // Scale by a power of two, which is exact, so that squaring cannot overflow.
+        // Scale by a power of two, which is exact, so that squaring cannot overflow. Each
+        // coefficient is scaled directly: the factor 2^−e is not a double when the largest
+        // coefficient is subnormal (e down to −1074).
         let largest = max(abs(a), abs(b), abs(c))
         guard largest.isFinite else { return [Complex(.nan, .nan), Complex(.nan, .nan)] }
-        let scale = Double(sign: .plus, exponent: -Int(largest.exponent), significand: 1)
-        let a = a * scale
-        let b = b * scale
-        let c = c * scale
+        let shift = -Int(largest.exponent)
+        let a = scalbn(a, shift)
+        let b = scalbn(b, shift)
+        let c = scalbn(c, shift)
 
         let discriminant = accurateDiscriminant(a, b, c)
         if discriminant < 0 {

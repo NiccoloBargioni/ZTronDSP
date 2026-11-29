@@ -26,8 +26,9 @@ public struct RootConditions: Hashable, Sendable {
     public let poles: [Double?]
 
     /// The largest condition number among the roots that have one; `nil` when no root was found
-    /// from coefficients. A multiple root has the condition `.infinity`. Usable on any thread; it
-    /// allocates, to gather the conditions.
+    /// from coefficients. Some roots have the condition `Double.greatestFiniteMagnitude`, larger
+    /// than can be stated: a multiple root, a root that is not finite, or a sum that overflows.
+    /// Usable on any thread; it allocates, to gather the conditions.
     public var largest: Double? {
         (zeros + poles).compactMap { $0 }.max()
     }
@@ -187,10 +188,14 @@ public struct SystemAnalysis: LTISystem, Hashable, Sendable {
     /// that analysis and execution cannot disagree. Runs where it is called and allocates:
     /// control or background context.
     ///
-    /// - Throws: `DSPError.unsupportedConfiguration` for an analog system, which no kernel
-    ///   runs; `DSPError.unstableDesign` for a system that is not stable (REAL-2);
-    ///   `DSPError.invalidParameter` for a negative count.
+    /// A response has at most 2²⁴ samples (16 777 216, about 5.8 minutes at 48 kHz): the count
+    /// is checked before anything is allocated.
+    ///
+    /// - Throws: `DSPError.invalidParameter` (`count`) for a negative count or one above 2²⁴;
+    ///   `DSPError.unsupportedConfiguration` for an analog system, which no kernel runs;
+    ///   `DSPError.unstableDesign` for a system that is not stable (REAL-2).
     public func impulseResponse(count: Int) throws(DSPError) -> [Float] {
+        try Self.requireResponseCount(count)
         var impulse = [Float](repeating: 0, count: max(count, 0))
         if count > 0 { impulse[0] = 1 }
         return try run(impulse, count: count)
@@ -199,9 +204,21 @@ public struct SystemAnalysis: LTISystem, Hashable, Sendable {
     /// The first `count` samples of the response to a unit step, by running the realised
     /// kernels offline. Runs where it is called and allocates: control or background context.
     ///
+    /// A response has at most 2²⁴ samples (16 777 216): the count is checked before anything
+    /// is allocated.
+    ///
     /// - Throws: as ``impulseResponse(count:)``.
     public func stepResponse(count: Int) throws(DSPError) -> [Float] {
-        try run([Float](repeating: 1, count: max(count, 0)), count: count)
+        try Self.requireResponseCount(count)
+        return try run([Float](repeating: 1, count: max(count, 0)), count: count)
+    }
+
+    /// Refuses a count above 2²⁴ before anything is allocated (WP-430: `Int.max` trapped in
+    /// the allocation). A negative count is refused by `run`, with its own message.
+    private static func requireResponseCount(_ count: Int) throws(DSPError) {
+        guard count <= 1 << 24 else {
+            throw .invalidParameter(stage: .none, parameter: "count", reason: "a response has at most 16 777 216 samples (2²⁴), not \(count)")
+        }
     }
 
     private func run(_ input: [Float], count: Int) throws(DSPError) -> [Float] {
@@ -318,10 +335,7 @@ extension ZeroPoleGain: AnalysisSubjectProviding {
 
 extension SecondOrderSections: AnalysisSubjectProviding {
     func analysisSubject(sampleRate: Double) throws(DSPError) -> AnalysisSubject {
-        let system = zeroPoleGain()
-        guard system.isFinite else {
-            throw .invalidParameter(stage: .none, parameter: "sections", reason: "every coefficient of a cascade must be finite")
-        }
+        let system = try zeroPoleGain()
         guard domain == .digital else {
             return AnalysisSubject(domain: domain, zeros: system.zeros, poles: system.poles, gain: system.gain)
         }
@@ -377,7 +391,7 @@ extension SystemAnalysis {
         try checkpoint?.check()
 
         // Step 2: stability and phase.
-        let margin = subject.cascade?.stabilityMargin ?? LTIAnalysis.stabilityMargin(of: subject.poles, domain: subject.domain)
+        let margin = try subject.cascade?.stabilityMargin ?? LTIAnalysis.stabilityMargin(of: subject.poles, domain: subject.domain)
         let isStable = margin > 0
         let isFinite = subject.domain == .digital && subject.poles.allSatisfy { $0 == .zero }
         var isLinearPhase = false

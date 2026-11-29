@@ -23,12 +23,23 @@ Over the acceptance grid of §6.3.5 at 48 kHz (orders 1…8; gains ±1, ±6, ±2
 | 5. largest pole radius | 0.99998553 | < 1 |
 | 6. boost · cut − 1 | 9.3e-14 | 1e-6 |
 
+Evaluated from the sections that run (`BandBoostTests.property1HoldsOnTheSections` … `property4HoldsOnTheSections`; the same grid and bounds), each section's response in factored form:
+
+| Property | Worst over the grid | Bound |
+|---|---|---|
+| 1. centre gain | 5.2e-9 dB | 0.01 dB |
+| 2. half-gain frequencies: exactly two; distance against the bandwidth; the upper one | 1.0e-10 relative; 1.4e-10 relative | 0.5 %; 1e-6 |
+| 3. gain at 0 Hz and at Nyquist | 1.2e-9 dB | 0.01 dB |
+| 4. largest step against the monotonic direction | 1.7e-10 dB | 1e-9 dB |
+
+With each section evaluated from its expanded polynomials instead, property 4 does not hold on the sections: 164 bands step back by more than 1e-9 dB, the worst by 1.13e-8 dB (fix cycle 1 of M4a, seen failing).
+
 The stress fixture: centre 20 Hz at 96 kHz, order 8 (from `StressFixture.filtersNearZero`, `hp-20Hz-96k-order8`), 2 Hz wide, ±12 dB.
 
 | Route | Centre gain error | boost · cut − 1 |
 |---|---|---|
 | zero-pole form | 6.0e-11 dB | 1.8e-15 |
-| the biquads paired from it (centre gain) | 7.3e-9 dB | |
+| the biquads paired from it (centre gain), each in factored form | 2.0e-9 dB (7.3e-9 dB from their expanded polynomials) | |
 | closed-form fourth-order sections | 0.95 dB | 0.24 |
 
 ## Mitigation

@@ -171,6 +171,11 @@ conformance            EnvironmentReader : Swift.Equatable
 conformance            EnvironmentReader : Swift.Hashable
 conformance            EnvironmentReader : Swift.Sendable
 conformance            EnvironmentReader : Swift.SendableMetatype
+conformance            ExactRollOffRounding : RollOffRounding
+conformance            ExactRollOffRounding : Swift.Equatable
+conformance            ExactRollOffRounding : Swift.Hashable
+conformance            ExactRollOffRounding : Swift.Sendable
+conformance            ExactRollOffRounding : Swift.SendableMetatype
 conformance            FeatureCallback : FeatureSink
 conformance            FeatureCallback : Swift.Sendable
 conformance            FeatureCallback : Swift.SendableMetatype
@@ -305,6 +310,11 @@ conformance            MemoryPressureLevel : Swift.Equatable
 conformance            MemoryPressureLevel : Swift.Hashable
 conformance            MemoryPressureLevel : Swift.Sendable
 conformance            MemoryPressureLevel : Swift.SendableMetatype
+conformance            NearestRollOffRounding : RollOffRounding
+conformance            NearestRollOffRounding : Swift.Equatable
+conformance            NearestRollOffRounding : Swift.Hashable
+conformance            NearestRollOffRounding : Swift.Sendable
+conformance            NearestRollOffRounding : Swift.SendableMetatype
 conformance            Novelty : SampledSequence
 conformance            Novelty : ScalarValuedDomain
 conformance            Novelty : SignalDomain
@@ -533,6 +543,11 @@ conformance            TempoSpectrum : RealVectorDomain
 conformance            TempoSpectrum : SignalDomain
 conformance            TempoSpectrum : Swift.Sendable
 conformance            TempoSpectrum : Swift.SendableMetatype
+conformance            UpwardRollOffRounding : RollOffRounding
+conformance            UpwardRollOffRounding : Swift.Equatable
+conformance            UpwardRollOffRounding : Swift.Hashable
+conformance            UpwardRollOffRounding : Swift.Sendable
+conformance            UpwardRollOffRounding : Swift.SendableMetatype
 conformance            Vector.Bound : Swift.Sendable
 conformance            Vector.Bound : Swift.SendableMetatype
 conformance            VectorResultTarget : Swift.Sendable
@@ -610,7 +625,6 @@ swift.enum             Primitive : enum Primitive
 swift.enum             Quefrency : enum Quefrency
 swift.enum             ReplanReason : enum ReplanReason
 swift.enum             ResultRateKey : enum ResultRateKey
-swift.enum             RollOffRounding : enum RollOffRounding
 swift.enum             RouteChange : enum RouteChange
 swift.enum             Samples : enum Samples
 swift.enum             Scalar : enum Scalar
@@ -734,9 +748,6 @@ swift.enum.case        Primitive.polynomialRoots : case polynomialRoots
 swift.enum.case        Primitive.reduction : case reduction
 swift.enum.case        ReplanReason.formatChanged : case formatChanged
 swift.enum.case        ReplanReason.update : case update
-swift.enum.case        RollOffRounding.exact(relativeTolerance:) : case exact(relativeTolerance: Double = 0.02)
-swift.enum.case        RollOffRounding.nearest : case nearest
-swift.enum.case        RollOffRounding.up : case up
 swift.enum.case        RouteChange.inputChanged : case inputChanged
 swift.enum.case        RouteChange.inputLost : case inputLost
 swift.enum.case        RouteChange.inputRestored : case inputRestored
@@ -848,6 +859,7 @@ swift.init             Emit.init(to:isActive:) : init(to sink: Target, isActive:
 swift.init             EnvelopeFrame.init(minima:maxima:index:time:) : init(minima: UnsafeBufferPointer<Float>, maxima: UnsafeBufferPointer<Float>, index: Int, time: Double)
 swift.init             EnvelopePyramid.init(minima:maxima:) : init(minima: [Float], maxima: [Float])
 swift.init             EnvironmentReader.init(_:) : init(@PipelineBuilder _ content: @escaping @Sendable (DSPEnvironment) -> Content)
+swift.init             ExactRollOffRounding.init(relativeTolerance:) : init(relativeTolerance: Double = 0.02)
 swift.init             FeatureCallback.init(_:) : init(_ body: @escaping @Sendable (FrameView) -> Void)
 swift.init             FeatureFrame.init(_:) : init(_ frame: FrameView)
 swift.init             FeatureFrame.init(kind:index:time:values:secondary:scalar:channelCount:) : init(kind: DomainTag.FrameKind, index: Int, time: Double, values: [Float] = [], secondary: [Float] = [], scalar: ScalarFrame = .none, channelCount: Int = 1)
@@ -869,6 +881,7 @@ swift.init             MATLABScript.init() : init()
 swift.init             Measuring.init(_:to:isActive:) : init(_ step: Step, to binding: some ScalarResultTarget, isActive: some ActivationSource = .active)
 swift.init             MedianNetwork.Exchange.init(low:high:) : init(low: Int, high: Int)
 swift.init             MedianNetwork.init(count:) : init(count: Int) throws(DSPError)
+swift.init             NearestRollOffRounding.init() : init()
 swift.init             OverlapAdder.init(frameSize:hopSize:window:floor:) : init(frameSize: Int, hopSize: Int, window: [Float], floor: Float = 1e-10) throws(DSPError)
 swift.init             ParameterVector.init(_:) : init(_ values: [Double] = [])
 swift.init             Pipeline.init() : init()
@@ -890,6 +903,7 @@ swift.init             StagePath.Component.init(name:index:) : init(name: String
 swift.init             StagePath.init(components:) : init(components: [StagePath.Component] = [])
 swift.init             Tap.init(isActive:_:) : init(isActive: some ActivationSource = .active, @PipelineBuilder _ content: () -> Pipeline<Domain, BranchOutput>)
 swift.init             Tap.init(isActive:_:) : init(isActive: some ActivationSource = .active, @PipelineBuilder _ content: () -> SequenceChain)
+swift.init             UpwardRollOffRounding.init() : init()
 swift.init             Vector.Bound.init(count:implementation:crossovers:) : init(count: Int, implementation: Implementation = .automatic, crossovers: CrossoverTable = .shipped)
 swift.init             WaveformFeed.init(history:minimumHistory:) : init(history: Int = 2_048, minimumHistory: Int? = nil)
 swift.method           ActivatedSequenceStage.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
@@ -947,6 +961,7 @@ swift.method           DynamicPipeline.appending(contentsOf:) : func appending(c
 swift.method           Emit.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           EnvelopePyramid.level(forPairsPerPoint:) : func level(forPairsPerPoint pairsPerPoint: Double) -> EnvelopePyramid.Level?
 swift.method           EnvironmentReader.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
+swift.method           ExactRollOffRounding.order(for:) : func order(for rollOff: RollOff) throws(DSPError) -> Int
 swift.method           FeatureCallback.claim(axis:environment:) : func claim(axis: FeedAxis?, environment: DSPEnvironment) throws(DSPError)
 swift.method           FeatureCallback.release() : func release()
 swift.method           FeatureCallback.write(_:) : func write(_ frame: FrameView)
@@ -1021,6 +1036,7 @@ swift.method           Measuring.lower(_:) : func lower(_ context: inout Lowerin
 swift.method           MedianNetwork.median(of:) : func median(of values: inout [Float]) -> Float
 swift.method           MelFormula.hertz(fromMel:) : func hertz(fromMel mel: Double) -> Double
 swift.method           MelFormula.mel(fromHertz:) : func mel(fromHertz hertz: Double) -> Double
+swift.method           NearestRollOffRounding.order(for:) : func order(for rollOff: RollOff) throws(DSPError) -> Int
 swift.method           OutOfPlaceSampleProcessor.process(_:into:) : func process(_ input: AudioBlock, into output: inout AudioBlock)
 swift.method           OverlapAdder.add(_:into:) : func add(_ frame: UnsafePointer<Float>, into output: UnsafeMutablePointer<Float>)
 swift.method           OverlapAdder.flush(into:) : func flush(into output: UnsafeMutablePointer<Float>)
@@ -1066,7 +1082,8 @@ swift.method           RingWriter.write(_:) : @discardableResult func write(_ bl
 swift.method           RingWriter.write(channels:frameCount:) : @discardableResult func write(channels: UnsafePointer<UnsafePointer<Float>?>, frameCount: Int) -> Int
 swift.method           RingWriter.write(interleaved:frameCount:) : @discardableResult func write(interleaved samples: UnsafePointer<Float>, frameCount: Int) -> Int
 swift.method           RingWriter.writeWaiting(_:) : @discardableResult func writeWaiting(_ block: AudioBlock) -> Int
-swift.method           RollOff.order(rounding:) : func order(rounding: RollOffRounding = .exact()) throws(DSPError) -> Int
+swift.method           RollOff.order(rounding:) : func order(rounding: some RollOffRounding = .exact()) throws(DSPError) -> Int
+swift.method           RollOffRounding.order(for:) : func order(for rollOff: RollOff) throws(DSPError) -> Int
 swift.method           SampleProcessor.process(_:) : func process(_ block: inout AudioBlock)
 swift.method           SampleProcessor.reset() : func reset()
 swift.method           SampleSource.prepare() : func prepare() async throws(DSPError)
@@ -1089,6 +1106,7 @@ swift.method           StagePath.appending(_:index:) : func appending(_ name: St
 swift.method           StageValue.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           StageValue.replacingParameters(_:) : func replacingParameters(_ values: ArraySlice<Double>) -> Self
 swift.method           Tap.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
+swift.method           UpwardRollOffRounding.order(for:) : func order(for rollOff: RollOff) throws(DSPError) -> Int
 swift.method           WaveformFeed.onLivenessChange(_:) : func onLivenessChange(_ handler: @escaping @MainActor @Sendable (Bool) -> Void) -> FeedObservation
 swift.method           WaveformFeed.read(_:into:times:) : func read(_ cursor: inout FeedCursor, into pairs: UnsafeMutableBufferPointer<Float>, times: UnsafeMutableBufferPointer<Double>? = nil) -> FeedRead
 swift.method           WaveformFeed.snapshot() : func snapshot() -> FeedSnapshot
@@ -1231,6 +1249,7 @@ swift.property         EnvelopePyramid.Level.minima : let minima: [Float]
 swift.property         EnvelopePyramid.Level.span : let span: Int
 swift.property         EnvelopePyramid.levels : let levels: [EnvelopePyramid.Level]
 swift.property         EnvironmentReader.stageDescriptions : var stageDescriptions: [StageDescription] { get }
+swift.property         ExactRollOffRounding.relativeTolerance : let relativeTolerance: Double
 swift.property         FeatureFrame.channelCount : let channelCount: Int
 swift.property         FeatureFrame.count : var count: Int { get }
 swift.property         FeatureFrame.index : let index: Int
@@ -1443,6 +1462,7 @@ swift.protocol         PushSampleSource : protocol PushSampleSource : SampleSour
 swift.protocol         RealValued : protocol RealValued : SpectralValues
 swift.protocol         RealVectorDomain : protocol RealVectorDomain : SignalDomain
 swift.protocol         Recipe : protocol Recipe : PipelineStage
+swift.protocol         RollOffRounding : protocol RollOffRounding : Hashable, Sendable
 swift.protocol         SampleProcessor : protocol SampleProcessor : AnyObject
 swift.protocol         SampleSource : protocol SampleSource : AnyObject, Sendable
 swift.protocol         SampledSequence : protocol SampledSequence : SignalDomain
@@ -1481,6 +1501,7 @@ swift.struct           EnvelopeFrame : struct EnvelopeFrame
 swift.struct           EnvelopePyramid : struct EnvelopePyramid
 swift.struct           EnvelopePyramid.Level : struct Level
 swift.struct           EnvironmentReader : struct EnvironmentReader<Content> where Content : PipelineContent
+swift.struct           ExactRollOffRounding : struct ExactRollOffRounding
 swift.struct           FeatureFrame : struct FeatureFrame
 swift.struct           FeatureStream.Iterator : struct Iterator
 swift.struct           FeedCursor : struct FeedCursor
@@ -1497,6 +1518,7 @@ swift.struct           MATLABScript : struct MATLABScript
 swift.struct           Measuring : struct Measuring<Step> where Step : PipelineStage, Step.Output : ScalarValuedDomain
 swift.struct           MedianNetwork : struct MedianNetwork
 swift.struct           MedianNetwork.Exchange : struct Exchange
+swift.struct           NearestRollOffRounding : struct NearestRollOffRounding
 swift.struct           ParameterVector : struct ParameterVector
 swift.struct           Pipeline : struct Pipeline<Input, Output> where Input : SignalDomain, Output : SignalDomain
 swift.struct           Ramp : struct Ramp
@@ -1511,6 +1533,7 @@ swift.struct           StageDescription : struct StageDescription
 swift.struct           StagePath : struct StagePath
 swift.struct           StagePath.Component : struct Component
 swift.struct           Tap : struct Tap<Domain, BranchOutput> where Domain : SignalDomain, BranchOutput : SignalDomain
+swift.struct           UpwardRollOffRounding : struct UpwardRollOffRounding
 swift.struct           Vector.Bound : struct Bound
 swift.struct           Window : struct Window
 swift.subscript        AlignedBuffer.subscript(_:) : subscript(index: Int) -> Element { get }
@@ -1587,6 +1610,7 @@ swift.type.method      PipelineBuilder.buildPartialBlock(first:) : static func b
 swift.type.method      RollOff.decibelsPerDecade(_:) : static func decibelsPerDecade(_ slope: Double) -> RollOff
 swift.type.method      RollOff.decibelsPerOctave(_:) : static func decibelsPerOctave(_ slope: Double) -> RollOff
 swift.type.method      RollOff.order(_:) : static func order(_ order: Int) -> RollOff
+swift.type.method      RollOffRounding.exact(relativeTolerance:) : static func exact(relativeTolerance: Double = 0.02) -> ExactRollOffRounding
 swift.type.method      ScalarFrame.boundResult(_:) : static func boundResult(_ binding: Binding<ScalarFrame>) -> BoundResult
 swift.type.method      ScalarResultValue.boundResult(_:) : static func boundResult(_ binding: Binding<Self>) -> BoundResult
 swift.type.method      StageDescription.measuring(_:to:isActive:) : static func measuring(_ step: [StageDescription], to binding: some ScalarResultTarget, isActive: some ActivationSource = .active) -> StageDescription
@@ -1679,6 +1703,8 @@ swift.type.property    Quefrency.tag : static var tag: DomainTag { get }
 swift.type.property    ResultRateKey.defaultValue : static var defaultValue: Double { get }
 swift.type.property    RollOff.decibelsPerDecadePerOrder : static let decibelsPerDecadePerOrder: Double
 swift.type.property    RollOff.decibelsPerOctavePerOrder : static let decibelsPerOctavePerOrder: Double
+swift.type.property    RollOffRounding.nearest : static var nearest: NearestRollOffRounding { get }
+swift.type.property    RollOffRounding.up : static var up: UpwardRollOffRounding { get }
 swift.type.property    Samples.tag : static var tag: DomainTag { get }
 swift.type.property    Scalar.tag : static var tag: DomainTag { get }
 swift.type.property    ScalarFrame.none : static let none: ScalarFrame

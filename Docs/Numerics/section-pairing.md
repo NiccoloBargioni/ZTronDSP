@@ -24,6 +24,7 @@ Search of §7.3, made afterwards with network access on 2026-11-15: see `currenc
 - "Nearest" pairing: the pole closest to the unit circle takes the nearest zero; the pair forms the last section, and the rule is repeated for the section before it.
 - Zeros or poles are added at the origin to make the counts equal and even; they are cancelled again when the cascade's roots are read.
 - The design's gain goes into the first section, as in the oracle. (This is the filter's own normalisation, not a `Gain` folded into a filter, which F1 forbids.)
+- A section whose coefficient lies beyond the range of a double is refused (`system`).
 
 Known limit: where two candidates are exactly equidistant the earlier one is taken. NumPy's unstable sort may choose otherwise for more than 16 candidates; no case of the grid depends on it.
 

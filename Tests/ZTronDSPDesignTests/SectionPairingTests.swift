@@ -68,8 +68,8 @@ struct SectionPairingTests {
                                       gain: try golden.scalar("gain"), domain: .digital)
             let sections = try system.secondOrderSections()
             // The distance of each section's nearest pole from the unit circle never grows.
-            let distances = sections.sections.map { section in
-                SecondOrderSections(sections: [section]).poles.map { abs(1 - $0.magnitude) }.min() ?? 1
+            let distances = try sections.sections.map { section in
+                try SecondOrderSections(sections: [section]).poles.map { abs(1 - $0.magnitude) }.min() ?? 1
             }
             for (earlier, later) in zip(distances, distances.dropFirst()) {
                 #expect(later <= earlier + 1e-15, "\(golden.name): \(distances)")
@@ -98,7 +98,7 @@ struct SectionPairingTests {
         let sections = try system.secondOrderSections().sections
         // (z + 1)·z / ((z − 0.5)·z): the padding roots at the origin leave b2 = a2 = 0.
         #expect(sections == [.init(b0: 0.25, b1: 0.25, b2: 0, a1: -0.5, a2: 0)])
-        let back = SecondOrderSections(sections: sections).zeroPoleGain()
+        let back = try SecondOrderSections(sections: sections).zeroPoleGain()
         #expect(back == system, "and they cancel again when the section is read")
     }
 
@@ -126,7 +126,7 @@ struct SectionPairingTests {
 
         // And the cascade is stable where it matters, with the margin of the design.
         #expect(try sections.isStable)
-        expectClose(sections.stabilityMargin, try system.stabilityMargin, .relative(1e-9))
+        expectClose(try sections.stabilityMargin, try system.stabilityMargin, .relative(1e-9))
     }
 
     /// Ordering: with the sections in the order the pairing gives, no partial cascade has a
@@ -157,5 +157,142 @@ struct SectionPairingTests {
         Measurements.shared.record("WP-404 stress hp-90Hz-48k-order8: worst partial-cascade peak, order reversed (hazard)", reversed, bound: 1.01)
         #expect(asPaired <= 1.01, "a partial cascade overshoots by \(asPaired)")
         #expect(reversed > 2, "with the sharpest section first the overshoot is \(reversed)")
+    }
+
+    // MARK: Edge cases, and coefficients beyond the range of a double (fix cycle 1 of M4a, D5)
+
+    /// The system as the pairing pads it, roots at the origin until there are as many zeros as
+    /// poles and an even number of each, with the zeros and poles at the origin then cancelled
+    /// as reading the sections cancels them.
+    static func padded(_ system: ZeroPoleGain) -> ZeroPoleGain {
+        var count = max(system.zeros.count, system.poles.count)
+        if count % 2 == 1 { count += 1 }
+        var zeros = system.zeros + [Complex](repeating: .zero, count: count - system.zeros.count)
+        var poles = system.poles + [Complex](repeating: .zero, count: count - system.poles.count)
+        while let zero = zeros.firstIndex(of: .zero), let pole = poles.firstIndex(of: .zero) {
+            zeros.remove(at: zero)
+            poles.remove(at: pole)
+        }
+        return ZeroPoleGain(zeros: zeros, poles: poles, gain: system.gain, domain: system.domain)
+    }
+
+    /// The round trip: the sections read back as the padded system, every root and the gain
+    /// within `tolerance` relative, and their response is the padded system's at 16
+    /// frequencies within `responseTolerance` of its peak. Returns the two worst deviations.
+    @discardableResult
+    static func expectRoundTrip(
+        _ system: ZeroPoleGain, roots tolerance: Double, response responseTolerance: Double, _ name: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> (roots: Double, response: Double) {
+        let sections = try system.secondOrderSections()
+        let back = try sections.zeroPoleGain()
+        let expected = padded(system)
+        let zeros = expectRootsClose(back.zeros, expected.zeros, relative: tolerance, "\(name): zeros", sourceLocation: sourceLocation)
+        let poles = expectRootsClose(back.poles, expected.poles, relative: tolerance, "\(name): poles", sourceLocation: sourceLocation)
+        expectClose(back.gain, expected.gain, .relative(tolerance), "\(name): gain", sourceLocation: sourceLocation)
+        let frequencies = (0 ..< 16).map { Double($0) * .pi / 15 }
+        let response = expectResponseClose(try sections.frequencyResponse(at: frequencies), try expected.frequencyResponse(at: frequencies),
+                                           relativeToPeak: responseTolerance, "\(name): response", sourceLocation: sourceLocation)
+        return (max(zeros ?? .infinity, poles ?? .infinity), response ?? .infinity)
+    }
+
+    @Test func theEdgeCasesOfThePairing() throws {
+        func pair(_ real: Double, _ imaginary: Double) -> [Complex] { [Complex(real, imaginary), Complex(real, -imaginary)] }
+        // No zeros and no poles: one section of the gain.
+        let gainOnly = try ZeroPoleGain(zeros: [], poles: [], gain: 1.5, domain: .digital).secondOrderSections()
+        #expect(gainOnly.sections == [.init(b0: 1.5, b1: 0, b2: 0, a1: 0, a2: 0)])
+        // The round trip. A repeated real pole is 0.5, whose section 1 − z⁻¹ + 0.25·z⁻² is exact:
+        // a double root is read back from rounded coefficients only to √ε.
+        let cases: [(String, ZeroPoleGain)] = [
+            ("zeros only", ZeroPoleGain(zeros: [Complex(0.5), Complex(-0.3)] + pair(0.2, 0.9), poles: [], gain: 1.5, domain: .digital)),
+            ("poles only", ZeroPoleGain(zeros: [], poles: pair(0.5, 0.3) + [Complex(-0.6)], gain: 0.8, domain: .digital)),
+            ("an odd order, three poles and two zeros",
+             ZeroPoleGain(zeros: pair(0.1, 0.8), poles: [Complex(0.5)] + pair(0.2, 0.6), gain: 2, domain: .digital)),
+            ("a repeated pole", ZeroPoleGain(zeros: [Complex(-1), Complex(-1), Complex(1), Complex(1)],
+                                             poles: [Complex(0.5), Complex(0.5)] + pair(0.4, 0.4) + pair(0.4, 0.4), gain: 0.1, domain: .digital)),
+            ("real roots only, an odd count", ZeroPoleGain(zeros: [Complex(-0.8), Complex(0.6), Complex(0.1)],
+                                                            poles: [Complex(0.9), Complex(-0.5), Complex(0.3)], gain: 0.7, domain: .digital)),
+            ("real roots only, an even count", ZeroPoleGain(zeros: [Complex(-0.8), Complex(0.6), Complex(0.1), Complex(-0.2)],
+                                                             poles: [Complex(0.9), Complex(-0.5), Complex(0.3), Complex(-0.1)], gain: 0.7, domain: .digital)),
+            ("more poles than zeros", ZeroPoleGain(zeros: [Complex(-1)], poles: pair(0.6, 0.5) + [Complex(0.2), Complex(-0.4)], gain: 0.3, domain: .digital)),
+            ("more zeros than poles", ZeroPoleGain(zeros: [Complex(-1), Complex(1)] + pair(0.3, 0.4) + [Complex(1.5)],
+                                                   poles: [Complex(0.5), Complex(-0.5)], gain: 0.3, domain: .digital)),
+            ("roots at the origin", ZeroPoleGain(zeros: [.zero, Complex(0.5), .zero], poles: [.zero, Complex(0.3)] + pair(0.1, 0.7), gain: 1, domain: .digital)),
+        ]
+        for (name, system) in cases {
+            try Self.expectRoundTrip(system, roots: 1e-12, response: 1e-12, name)
+        }
+        // Gain 0: the numerator of the head is 0, and so is the response.
+        let silent = try ZeroPoleGain(zeros: [Complex(-1)] + pair(0.2, 0.7), poles: [Complex(0.5)] + pair(0.3, 0.5), gain: 0, domain: .digital)
+            .secondOrderSections()
+        let head = silent.sections[0]
+        #expect(head.b0 == 0 && head.b1 == 0 && head.b2 == 0, "\(head.coefficients)")
+        let response = try silent.frequencyResponse(at: (0 ..< 16).map { Double($0) * .pi / 15 })
+        #expect(response.allSatisfy { $0.magnitude == 0 }, "\(response)")
+        // What is refused, and with which parameter.
+        let refused: [(String, ZeroPoleGain, String)] = [
+            ("a complex zero without its conjugate", ZeroPoleGain(zeros: [Complex(0.5, 0.5)], poles: [Complex(0.3), Complex(0.2)], gain: 1, domain: .digital), "zeros"),
+            ("a complex pole without its conjugate", ZeroPoleGain(zeros: [Complex(-1)], poles: [Complex(0.3, 0.2)], gain: 1, domain: .digital), "poles"),
+            ("a NaN gain", ZeroPoleGain(zeros: [Complex(-1)], poles: [Complex(0.5)], gain: .nan, domain: .digital), "gain"),
+            ("a NaN pole", ZeroPoleGain(zeros: [Complex(-1)], poles: [Complex(.nan)], gain: 1, domain: .digital), "poles"),
+            ("an infinite zero", ZeroPoleGain(zeros: [Complex(-.infinity)], poles: [Complex(0.5)], gain: 1, domain: .digital), "zeros"),
+        ]
+        for (name, system, parameter) in refused {
+            let outcome = refusal { try system.secondOrderSections() }
+            #expect(outcome.hasPrefix("\(parameter): "), "\(name): \(outcome)")
+        }
+        let analog = ZeroPoleGain(zeros: [], poles: [Complex(-1)], gain: 1, domain: .analog)
+        #expect(thrownError { _ = try analog.secondOrderSections() }?.isUnsupportedConfiguration == true, "an analog system")
+    }
+
+    @Test func aCoefficientBeyondTheRangeIsRefused() throws {
+        // Finite roots and gain whose sections are not doubles (N-2).
+        let cases: [(String, ZeroPoleGain, String)] = [
+            ("a double zero at −10²⁰⁰: b2 = 10⁴⁰⁰",
+             ZeroPoleGain(zeros: [Complex(-1e200), Complex(-1e200)], poles: [Complex(0.5), Complex(0.25)], gain: 1, domain: .digital), "[1.0, 2e+200, inf, -0.75, 0.125]"),
+            ("a gain of 10¹⁰ with a zero at −10³⁰⁰: b1 = 10³¹⁰",
+             ZeroPoleGain(zeros: [Complex(-1e300)], poles: [Complex(0.5)], gain: 1e10, domain: .digital), "[10000000000.0, inf, -0.0, -0.5, 0.0]"),
+            ("a double pole at 10²⁰⁰: a2 = 10⁴⁰⁰",
+             ZeroPoleGain(zeros: [], poles: [Complex(1e200), Complex(1e200)], gain: 1, domain: .digital), "[1.0, -0.0, 0.0, -2e+200, inf]"),
+        ]
+        for (name, system, coefficients) in cases {
+            #expect(refusal { try system.secondOrderSections() }
+                    == "system: a coefficient of section 0 lies beyond the range of a double: \(coefficients)", "\(name)")
+        }
+    }
+
+    @Test func seededSystemsSurviveTheRoundTrip() throws {
+        var generator = SeededGenerator(seed: 0x404_D5)
+        // Real roots and conjugate pairs within `radius`. Two roots that nearly coincide are
+        // ill-conditioned in the coefficients of their section, whatever the pairing does, so a
+        // pair keeps at least 0.05 rad from the real axis and real roots stay 0.01 apart.
+        func roots(_ count: Int, radius: Double) -> [Complex] {
+            var result: [Complex] = []
+            var reals: [Double] = []
+            while result.count < count {
+                if count - result.count >= 2, generator.nextUnit() < 0.6 {
+                    let root = Complex(magnitude: radius * (0.05 + 0.95 * generator.nextUnit()),
+                                       phase: 0.05 + (Double.pi - 0.1) * generator.nextUnit())
+                    result += [root, root.conjugate]
+                } else {
+                    let value = radius * (2 * generator.nextUnit() - 1)
+                    guard reals.allSatisfy({ abs($0 - value) >= 0.01 }) else { continue }
+                    reals.append(value)
+                    result.append(Complex(value))
+                }
+            }
+            return result
+        }
+        var worst = (roots: 0.0, response: 0.0)
+        for index in 0 ..< 200 {
+            let order = 1 + index % 12
+            let zeroCount = Int(generator.next() % UInt64(order + 1))
+            let system = ZeroPoleGain(zeros: roots(zeroCount, radius: 2), poles: roots(order, radius: 0.99),
+                                      gain: 0.1 + generator.nextUnit(), domain: .digital)
+            let deviation = try Self.expectRoundTrip(system, roots: 1e-12, response: 1e-10, "seeded system \(index), order \(order)")
+            worst = (max(worst.roots, deviation.roots), max(worst.response, deviation.response))
+        }
+        Measurements.shared.record("WP-404 D5 seeded round trip through the sections, relative root error", worst.roots, bound: 1e-12)
+        Measurements.shared.record("WP-404 D5 seeded round trip through the sections, response relative to the peak", worst.response, bound: 1e-10)
     }
 }

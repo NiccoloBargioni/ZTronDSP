@@ -22,7 +22,7 @@ allocation audits (CI gate 9).
 | A context-dependent family | `PeakNormalize` | `Sources/ExtensionGuide/Nodes/PeakNormalize.swift` | suite "Guide 4" |
 | A sink | `PeakHoldMeter` | `Sources/ExtensionGuide/Nodes/PeakHoldMeter.swift` | suite "Guide 5" |
 | A source | `ClickSource` | `Sources/ExtensionGuide/Kernels/ClickSource.swift` | suite "Guide 6" |
-| A design or a strategy | `CriticallyDampedFamily` | `Sources/ExtensionGuide/Designs/CriticallyDampedFamily.swift` | suite "Guide 7" |
+| A design or a strategy | `CriticallyDampedFamily`, `EvenOrderRounding` | `Sources/ExtensionGuide/Designs/CriticallyDampedFamily.swift`, `Sources/ExtensionGuide/Designs/EvenOrderRounding.swift` | suite "Guide 7" |
 | A window | `Window.sine` | `Sources/ExtensionGuide/Designs/SineWindow.swift` | suite "Guide 8" |
 | An inverse with its report | `PreEmphasis`, `DeEmphasis` | `Sources/ExtensionGuide/Designs/PreEmphasis.swift` | suite "Guide 9" |
 | An export | `NoveltyCurve` | `Sources/ExtensionGuide/Designs/NoveltyCurve.swift` | suite "Guide 10" |
@@ -319,6 +319,17 @@ The static member on the protocol is what lets a call site write `.criticallyDam
 writes `.butterworth`. The tests hold the family to what it promises: −3 dB at the cutoff at
 orders 1, 2, 4 and 8, as a low-pass and as a high-pass, and a step response that never overshoots
 where a Butterworth filter of the same order overshoots by a tenth.
+
+A strategy is written the same way. `EvenOrderRounding` answers the one question of
+`RollOffRounding`, the order for a roll-off: it takes the order the stock rule `.up` gives and,
+when that is odd, the next one, so that the cascade of a low-pass or a high-pass has no
+first-order section; a slope the stock rule refuses, it refuses with it. The static member is
+what lets a call site write `.evenOrder` where it writes `.up`, in every stage, modifier and design
+that takes a roll-off. The tests hold the rule to what it promises: in a `LowPass`, 25 dB per
+octave is order 6 and 24 dB per octave order 4, by the stage and by the modifier, and a negative
+slope is refused.
+
+<!-- snippet: ExternalParity/Sources/ExtensionGuide/Designs/EvenOrderRounding.swift#even-order -->
 
 ## 8. A window
 

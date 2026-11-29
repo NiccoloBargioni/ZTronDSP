@@ -36,8 +36,9 @@ struct ResponseCore: Hashable, Sendable {
     enum Size: Hashable, Sendable {
         /// IIR: the order of the prototype.
         case order(Int)
-        /// IIR: a roll-off, turned into an order (§6.3.4).
-        case rollOff(RollOff, RollOffRounding)
+        /// IIR: a roll-off, with the order its rule gave when the stage was made (§6.3.4): the
+        /// stage keeps the order, not the rule, and a refusal surfaces when the plan is compiled.
+        case rollOff(RollOff, order: Result<Int, DSPError>)
         /// IIR or FIR: a tolerance scheme; the edges are those of the pass band, `stopband`
         /// those of the stop band.
         case scheme(stopband: [Frequency], maximumLoss: Amplification, minimumAttenuation: Amplification)
@@ -45,6 +46,11 @@ struct ResponseCore: Hashable, Sendable {
         case length(Int, transition: Frequency?)
         /// FIR: a roll-off down to a stop-band attenuation (§6.3.4).
         case slope(RollOff, attenuation: Amplification)
+
+        /// `rollOff` resolved under `rounding`, now.
+        static func rollOff(_ rollOff: RollOff, rounding: some RollOffRounding) -> Size {
+            .rollOff(rollOff, order: Result { () throws(DSPError) -> Int in try rollOff.order(rounding: rounding) })
+        }
     }
 
     let kind: Kind
@@ -116,8 +122,8 @@ struct ResponseCore: Hashable, Sendable {
         switch size {
         case .order(let order):
             return try IIRDesign(family, response, order: order, domain: domain)
-        case .rollOff(let rollOff, let rounding):
-            return try IIRDesign(family, response, rollOff: rollOff, rounding: rounding, domain: domain)
+        case .rollOff(_, let order):
+            return try IIRDesign(family, response, order: try order.get(), domain: domain)
         case .scheme(let stopband, let maximumLoss, let minimumAttenuation):
             return try IIRDesign(family, passband: response, stopband: self.response(try Self.hertz(stopband, sampleRate: sampleRate)),
                                  maximumLoss: maximumLoss, minimumAttenuation: minimumAttenuation, domain: domain)

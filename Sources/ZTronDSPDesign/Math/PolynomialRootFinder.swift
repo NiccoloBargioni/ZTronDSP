@@ -25,9 +25,11 @@ extension PolynomialRootFinder {
     ///
     ///     κ(r) = Σ |aₖ|·|r|ᵏ / (|r|·|p′(r)|)
     ///
-    /// A simple root found from coefficients is wrong by about κ(r)·ε (§6.3.8). A multiple
-    /// root, where `p′(r)` vanishes, has the condition `.infinity`; a root at the origin is
-    /// read from the trailing zero coefficients, is exact, and has the condition 0.
+    /// A simple root found from coefficients is wrong by about κ(r)·ε (§6.3.8). Some roots
+    /// have the condition `Double.greatestFiniteMagnitude`, larger than can be stated: a
+    /// multiple root (where `p′(r)` vanishes), a root that is not finite, or a sum that
+    /// overflows. A root at the origin is read from the trailing zero coefficients, is exact,
+    /// and has the condition 0.
     ///
     /// Control or background context; allocates.
     public func rootConditions(of polynomial: Polynomial) throws(DSPError) -> [Double] {
@@ -38,10 +40,13 @@ extension PolynomialRootFinder {
 
 extension Polynomial {
     /// The condition number of `root` with respect to the coefficients of this polynomial,
-    /// `κ(r) = Σ |aₖ|·|r|ᵏ / (|r|·|p′(r)|)` (§6.3.8): `.infinity` where the derivative
-    /// vanishes (a multiple root) and 0 at the origin. Usable on any thread; allocation-free.
+    /// `κ(r) = Σ |aₖ|·|r|ᵏ / (|r|·|p′(r)|)` (§6.3.8), and 0 at the origin. Some roots have the
+    /// condition `Double.greatestFiniteMagnitude`, larger than can be stated: a multiple root
+    /// (where the derivative vanishes), a root that is not finite, or a sum that overflows. The
+    /// condition is never NaN or infinite (NUM-1). Usable on any thread; allocation-free.
     public func rootCondition(at root: Complex) -> Double {
         let radius = root.magnitude
+        guard radius.isFinite else { return .greatestFiniteMagnitude }
         guard radius > 0 else { return 0 }
         var weighted = 0.0
         var slopeReal = 0.0
@@ -56,8 +61,14 @@ extension Polynomial {
             slopeReal = nextReal
         }
         let slope = Complex(slopeReal, slopeImaginary).magnitude
-        guard slope > 0, slope.isFinite, weighted.isFinite else { return .infinity }
-        return weighted / (radius * slope)
+        guard slope > 0, slope.isFinite, weighted.isFinite else { return .greatestFiniteMagnitude }
+        // The quotient as it always was wherever |r|·|p′(r)| is a normal double, so a value
+        // that was right keeps its bits; otherwise the larger factor divides first.
+        let denominator = radius * slope
+        let condition = denominator.isNormal
+            ? weighted / denominator
+            : (radius >= 1 ? weighted / radius / slope : weighted / slope / radius)
+        return condition.isFinite ? condition : .greatestFiniteMagnitude
     }
 }
 

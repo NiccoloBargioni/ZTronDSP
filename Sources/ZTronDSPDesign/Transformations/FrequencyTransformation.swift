@@ -14,11 +14,12 @@ public enum FrequencyTransformation: Hashable, Sendable {
     case highPass(cutoff: Double)
     /// Band-pass centred on `center` (the geometric mean of the two edges) and `bandwidth`
     /// wide (their difference): `s → (s² + center²) / (bandwidth·s)`. The order doubles.
-    /// Oracle: `lp2bp_zpk`.
+    /// `center²` must be a normal double: the centre lies between about 1.5·10⁻¹⁵⁴ and
+    /// 1.3·10¹⁵⁴ rad/s. Oracle: `lp2bp_zpk`.
     case bandPass(center: Double, bandwidth: Double)
     /// Band-stop centred on `center` and `bandwidth` wide:
     /// `s → bandwidth·s / (s² + center²)`. The order doubles; zeros at infinity move to
-    /// `±j·center`. Oracle: `lp2bs_zpk`.
+    /// `±j·center`. The centre lies in the range of a band-pass centre. Oracle: `lp2bs_zpk`.
     case bandStop(center: Double, bandwidth: Double)
 }
 
@@ -29,13 +30,35 @@ extension ZeroPoleGain {
     /// gain is adjusted so that the transformed response takes the prototype's values at the
     /// corresponding frequencies. For the band transformations each root `r` becomes the two
     /// roots of a quadratic; the larger is formed directly and the smaller from their
-    /// product, `center²`, so a wide band costs no accuracy. Control or background context;
+    /// product, `center²`, so a wide band costs no accuracy.
+    ///
+    /// The gain is formed as one product whose significand and power of two are kept apart,
+    /// and rounded to a double once: it is refused only when its exact value lies outside the
+    /// range of a double, and a subnormal gain is returned. Control or background context;
     /// allocates.
     ///
-    /// - Throws: `DSPError.invalidParameter` when the system is not analog, has more zeros
-    ///   than poles, an edge or a width is not positive and finite, or a root would be sent
-    ///   to infinity (a root at the origin under an inverting transformation).
+    /// - Throws: `DSPError.invalidParameter`, checked in this order:
+    ///   - `system` when the system is not analog or has more zeros than poles;
+    ///   - `zeros`, `poles` or `gain` when one of them is not finite;
+    ///   - `cutoff`, `center` or `bandwidth` when it is not positive and finite;
+    ///   - `center` when `center²`, which the band transformations form, is not a normal
+    ///     double: a centre outside about 1.5·10⁻¹⁵⁴ … 1.3·10¹⁵⁴ rad/s would give images of
+    ///     0 or ∞;
+    ///   - `transformation` when a high-pass or a band-stop meets a zero or a pole at the
+    ///     origin, which it would send to infinity; when a zero or a pole of the result, or a
+    ///     step of its computation, lies beyond the range of a double; and when the gain of
+    ///     the result lies beyond the range of a double or, not being zero, below the
+    ///     smallest positive double. The reason names the size of such a gain.
     public func transformed(by transformation: FrequencyTransformation) throws(DSPError) -> ZeroPoleGain {
+        let result = try scaledTransformation(by: transformation)
+        let gain = try result.gain.roundedOrRefused("the gain of the result", parameter: "transformation")
+        return ZeroPoleGain(zeros: result.zeros, poles: result.poles, gain: gain.real, domain: .analog)
+    }
+
+    /// The body of ``transformed(by:)``, with the gain kept as a scaled product: every check
+    /// but the range of the gain. `IIRDesign` carries the gain on into the bilinear transform
+    /// without rounding it. Control or background context; allocates.
+    func scaledTransformation(by transformation: FrequencyTransformation) throws(DSPError) -> (zeros: [Complex], poles: [Complex], gain: ScaledComplex) {
         guard domain == .analog else {
             throw .invalidParameter(stage: .none, parameter: "system", reason: "a frequency transformation acts on an analog prototype, not on a digital system")
         }
@@ -43,45 +66,46 @@ extension ZeroPoleGain {
         guard degree >= 0 else {
             throw .invalidParameter(stage: .none, parameter: "system", reason: "the prototype has \(zeros.count) zeros and only \(poles.count) poles: it is improper")
         }
-        let result: ZeroPoleGain
+        try LTIAnalysis.requireFinite(zeros, "zeros")
+        try LTIAnalysis.requireFinite(poles, "poles")
+        try LTIAnalysis.requireFinite(gain: gain)
+        let scaledGain = ScaledComplex(gain)
+        let result: (zeros: [Complex], poles: [Complex], gain: ScaledComplex)
         switch transformation {
         case .lowPass(let cutoff):
             try Self.requirePositive(cutoff, "cutoff")
-            result = ZeroPoleGain(
-                zeros: zeros.map { $0 * cutoff }, poles: poles.map { $0 * cutoff },
-                gain: gain * pow(cutoff, Double(degree)), domain: .analog)
+            result = (zeros.map { $0 * cutoff }, poles.map { $0 * cutoff }, scaledGain.times(.power(cutoff, degree)))
 
         case .highPass(let cutoff):
             try Self.requirePositive(cutoff, "cutoff")
-            result = ZeroPoleGain(
-                zeros: zeros.map { cutoff / $0 } + [Complex](repeating: .zero, count: degree),
-                poles: poles.map { cutoff / $0 },
-                gain: gain * AnalogPrototype.realRatio(negatedNumerator: zeros, negatedDenominator: poles),
-                domain: .analog)
+            try requireNoRootAtTheOrigin()
+            result = (zeros.map { cutoff / $0 } + [Complex](repeating: .zero, count: degree),
+                      poles.map { cutoff / $0 },
+                      scaledGain.times(ScaledComplex.ratio(of: zeros.map { -$0 }, to: poles.map { -$0 }).real))
 
         case .bandPass(let center, let bandwidth):
             try Self.requirePositive(center, "center")
             try Self.requirePositive(bandwidth, "bandwidth")
+            try Self.requireNormalSquare(center)
             let half = bandwidth / 2
-            result = ZeroPoleGain(
-                zeros: Self.split(zeros.map { $0 * half }, around: center) + [Complex](repeating: .zero, count: degree),
-                poles: Self.split(poles.map { $0 * half }, around: center),
-                gain: gain * pow(bandwidth, Double(degree)), domain: .analog)
+            result = (Self.split(zeros.map { $0 * half }, around: center) + [Complex](repeating: .zero, count: degree),
+                      Self.split(poles.map { $0 * half }, around: center),
+                      scaledGain.times(.power(bandwidth, degree)))
 
         case .bandStop(let center, let bandwidth):
             try Self.requirePositive(center, "center")
             try Self.requirePositive(bandwidth, "bandwidth")
+            try Self.requireNormalSquare(center)
+            try requireNoRootAtTheOrigin()
             let half = bandwidth / 2
-            result = ZeroPoleGain(
-                zeros: Self.split(zeros.map { half / $0 }, around: center)
-                    + [Complex](repeating: Complex(0, center), count: degree)
-                    + [Complex](repeating: Complex(0, -center), count: degree),
-                poles: Self.split(poles.map { half / $0 }, around: center),
-                gain: gain * AnalogPrototype.realRatio(negatedNumerator: zeros, negatedDenominator: poles),
-                domain: .analog)
+            result = (Self.split(zeros.map { half / $0 }, around: center)
+                        + [Complex](repeating: Complex(0, center), count: degree)
+                        + [Complex](repeating: Complex(0, -center), count: degree),
+                      Self.split(poles.map { half / $0 }, around: center),
+                      scaledGain.times(ScaledComplex.ratio(of: zeros.map { -$0 }, to: poles.map { -$0 }).real))
         }
-        guard result.isFinite else {
-            throw .invalidParameter(stage: .none, parameter: "transformation", reason: "the transformation sends a zero or a pole of this system to infinity, or its gain out of range")
+        guard result.zeros.allSatisfy(\.isFinite), result.poles.allSatisfy(\.isFinite) else {
+            throw .invalidParameter(stage: .none, parameter: "transformation", reason: "a zero or a pole of the result, or a step of its computation, lies beyond the range of a double")
         }
         return result
     }
@@ -89,6 +113,24 @@ extension ZeroPoleGain {
     private static func requirePositive(_ value: Double, _ parameter: String) throws(DSPError) {
         guard value.isFinite, value > 0 else {
             throw .invalidParameter(stage: .none, parameter: parameter, reason: "an angular frequency must be positive and finite, not \(value)")
+        }
+    }
+
+    /// The band transformations form `center²` (in `split(_:around:)`): outside about
+    /// 1.5·10⁻¹⁵⁴ … 1.3·10¹⁵⁴ rad/s it under- or overflows, and the smaller images would come
+    /// back as 0 or ∞.
+    private static func requireNormalSquare(_ center: Double) throws(DSPError) {
+        guard (center * center).isNormal else {
+            throw .invalidParameter(
+                stage: .none, parameter: "center",
+                reason: "the band transformations need center², which leaves the range of a double for a centre of \(center) rad/s: a centre lies between about 1.5·10⁻¹⁵⁴ and 1.3·10¹⁵⁴ rad/s")
+        }
+    }
+
+    /// A high-pass and a band-stop divide by each root: one at the origin has no image.
+    private func requireNoRootAtTheOrigin() throws(DSPError) {
+        guard !zeros.contains(.zero), !poles.contains(.zero) else {
+            throw .invalidParameter(stage: .none, parameter: "transformation", reason: "a zero or a pole at the origin is sent to infinity by this transformation")
         }
     }
 

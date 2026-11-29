@@ -104,8 +104,9 @@ extension SecondOrderSections {
         guard domain == .digital else {
             throw .unsupportedConfiguration(reason: "only a digital cascade runs: an analog one has no single-precision realisation to measure")
         }
-        guard stabilityMargin > 0 else {
-            throw .unsupportedConfiguration(reason: "the cascade is not stable (largest pole radius \(1 - stabilityMargin)): it is never run, so there is nothing to measure")
+        let margin = try stabilityMargin
+        guard margin > 0 else {
+            throw .unsupportedConfiguration(reason: "the cascade is not stable (largest pole radius \(1 - margin)): it is never run, so there is nothing to measure")
         }
         let realised = spreadingGain().biquadSections
         guard !realised.isEmpty else { return DSP.decibelFloor }
@@ -236,7 +237,7 @@ enum FilterLowering {
     /// nothing.
     static func emit(_ sections: SecondOrderSections, into context: inout LoweringContext) throws(DSPError) {
         guard !sections.sections.isEmpty else { return }
-        let margin = sections.stabilityMargin
+        let margin = try sections.stabilityMargin
         guard margin > 0 else {
             throw DSPError.unstableDesign(maxPoleRadius: 1 - margin)
         }

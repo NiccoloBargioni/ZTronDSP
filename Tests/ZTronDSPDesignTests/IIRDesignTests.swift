@@ -150,6 +150,35 @@ struct IIRDesignTests {
         }
     }
 
+    /// A-NB5, a documented limit (`iir-design-digital.md`, "Known limit"): the sections of a
+    /// Butterworth low-pass whose edge lies within a few hertz of 0 Hz, or a hundredth of a
+    /// hertz of the Nyquist frequency, are as accurate as their rounded coefficients, no more.
+    /// For an edge near 0 Hz the error is the level at 0 Hz minus 1; near the Nyquist frequency
+    /// it is the level at the edge times √2, minus 1. The zero-pole form of the same designs
+    /// holds to 1e-8, so the cause is the rounding of the coefficients, not the evaluation.
+    @Test func theSectionsOfADesignAtTheEdgesOfTheBandAreAsAccurateAsTheirCoefficients() throws {
+        let rate = 48_000.0
+        // Order, edge in hertz, and the error of the sections as measured after D6 of fix
+        // cycle 1 of M4a; each case is held to twice its figure.
+        let cases: [(order: Int, edge: Double, measured: Double)] = [
+            (8, 1e-3, -4.22e-3), (8, 1e-2, 2.06e-5), (8, 0.1, 8.20e-7), (8, 1, 1.63e-9),
+            (2, 1e-3, 2.18e-3), (16, 1e-3, 1.76e-2), (16, 1e-2, 4.13e-5), (16, 23_999.99, -2.44e-8),
+        ]
+        for item in cases {
+            let design = try IIRDesign(.butterworth, .lowPass(cutoff: item.edge), order: item.order, domain: .digital(sampleRate: rate))
+            let nearNyquist = item.edge > rate / 4
+            let angle = nearNyquist ? 2 * Double.pi * item.edge / rate : 0
+            let level = nearNyquist ? 0.5.squareRoot() : 1   // −3 dB at the edge, 1 at 0 Hz
+            let sections = try design.secondOrderSections.magnitudeResponse(at: [angle])[0] / level - 1
+            let zeroPole = try design.zeroPoleGain.magnitudeResponse(at: [angle])[0] / level - 1
+            let name = "order \(item.order), edge \(item.edge) Hz"
+            Measurements.shared.record("A-NB5 \(name): error of the sections, signed", sections, bound: 2 * abs(item.measured))
+            Measurements.shared.record("A-NB5 edges of the band: error of the zero-pole form", abs(zeroPole), bound: 1e-8)
+            #expect(abs(sections) <= 2 * abs(item.measured), "\(name): the sections miss by \(sections)")
+            #expect(abs(zeroPole) <= 1e-8, "\(name): the zero-pole form misses by \(zeroPole)")
+        }
+    }
+
     @Test func aDesignIsAValue() throws {
         let design = try IIRDesign(.elliptic(ripple: .decibels(1), stopband: .decibels(60)), .bandPass(from: 2_000, to: 5_000), order: 4,
                                    domain: .digital(sampleRate: 48_000))

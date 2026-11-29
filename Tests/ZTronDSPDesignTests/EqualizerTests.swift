@@ -284,6 +284,80 @@ struct BandBoostTests {
         Measurements.shared.record("WP-421 property 4: largest step against the monotonic direction, dB", worst, bound: 1e-9)
     }
 
+    // MARK: Properties 1 to 4, from the sections that run
+
+    // The same four properties, the same grid and the same bounds, with the response of the
+    // cascade the kernel runs in place of the zero-pole form (A-NB6).
+
+    @Test func property1HoldsOnTheSections() throws {
+        for band in Self.grid {
+            let centre = 2 * Double.pi * band.centre / Self.sampleRate
+            let level = try band.design().secondOrderSections.magnitudeResponse(at: [centre], in: .decibels)[0]
+            expectClose(level, band.gain, .absolute(0.01), band.name)
+            Measurements.shared.record("WP-421 property 1: centre gain error, dB (sections)", abs(level - band.gain), bound: 0.01)
+        }
+    }
+
+    @Test func property2HoldsOnTheSections() throws {
+        for band in Self.grid {
+            let system = try band.design().secondOrderSections
+            let frequencies = Self.axis(for: band)
+            let levels = try system.magnitudeResponse(at: frequencies, in: .decibels)
+            let half = band.gain / 2
+            var crossings: [Double] = []
+            for index in 1 ..< levels.count where (levels[index - 1] < half) != (levels[index] < half) {
+                var low = frequencies[index - 1]
+                var high = frequencies[index]
+                let rising = levels[index] > levels[index - 1]
+                for _ in 0 ..< 45 {
+                    let middle = (low + high) / 2
+                    let level = try system.magnitudeResponse(at: [middle], in: .decibels)[0]
+                    if (level > half) == rising { high = middle } else { low = middle }
+                }
+                crossings.append((low + high) / 2)
+            }
+            guard crossings.count == 2 else {
+                Issue.record("\(band.name): the gain equals half the requested gain at \(crossings.count) frequencies, not 2")
+                continue
+            }
+            #expect(crossings[0] < 2 * .pi * band.centre / Self.sampleRate && crossings[1] > 2 * .pi * band.centre / Self.sampleRate, "one on each side of the centre")
+            let distance = (crossings[1] - crossings[0]) * Self.sampleRate / (2 * .pi)
+            let expected = Self.width(band.bandwidth, centre: band.centre)
+            expectClose(distance, expected, .relative(0.005), "\(band.name): the distance between the half-gain frequencies")
+            Measurements.shared.record("WP-421 property 2: bandwidth error, relative (sections)", abs(distance - expected) / expected, bound: 0.005)
+            let edge = Self.upperEdge(band.bandwidth, centre: band.centre)
+            expectClose(crossings[1] / (2 * .pi), edge, .relative(1e-6), band.name)
+            Measurements.shared.record("WP-421 property 2: upper half-gain frequency, relative (sections)", abs(crossings[1] / (2 * .pi) - edge) / edge, bound: 1e-6)
+        }
+    }
+
+    @Test func property3HoldsOnTheSections() throws {
+        for band in Self.grid {
+            let levels = try band.design().secondOrderSections.magnitudeResponse(at: [0, .pi], in: .decibels)
+            expectClose(levels[0], 0, .absolute(0.01), "\(band.name): 0 Hz")
+            expectClose(levels[1], 0, .absolute(0.01), "\(band.name): Nyquist")
+            Measurements.shared.record("WP-421 property 3: gain at 0 Hz and Nyquist, dB (sections)", max(abs(levels[0]), abs(levels[1])), bound: 0.01)
+        }
+    }
+
+    @Test func property4HoldsOnTheSections() throws {
+        var worst = 0.0
+        for band in Self.grid {
+            let centre = 2 * Double.pi * band.centre / Self.sampleRate
+            let frequencies = Self.axis(for: band)
+            let levels = try band.design().secondOrderSections.magnitudeResponse(at: frequencies, in: .decibels)
+            let sign: Double = band.gain > 0 ? 1 : -1
+            for index in 1 ..< levels.count {
+                let step = sign * (levels[index] - levels[index - 1])
+                let towardsCentre = frequencies[index] <= centre
+                let retreat = towardsCentre ? -step : step
+                worst = max(worst, retreat)
+                #expect(retreat <= 1e-9, "\(band.name): the magnitude turns back by \(retreat) dB at \(frequencies[index]) rad per sample")
+            }
+        }
+        Measurements.shared.record("WP-421 property 4: largest step against the monotonic direction, dB (sections)", worst, bound: 1e-9)
+    }
+
     // MARK: Property 5
 
     @Test func property5AllPolesLieStrictlyInsideTheUnitCircle() throws {

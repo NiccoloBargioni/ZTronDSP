@@ -312,4 +312,22 @@ struct FrequencyTransformationTests {
         expectRootsClose(try digital.zeros, reference.zeros, relative: 1e-7, "the double zero at −1, found from coefficients")
         expectClose(try digital.gain, reference.gain, .relative(1e-14))
     }
+
+    /// B-BL-3: a numerator that vanishes at `s = 2·fs` has a zero the transform sends to
+    /// infinity, so its leading coefficient is zero and dropped: the numerator of the result is
+    /// one coefficient shorter than the denominator, and the response is still the one of the
+    /// zero-pole form under the transform.
+    @Test func aNumeratorThatVanishesAtTwiceTheSampleRateComesBackOneCoefficientShorter() throws {
+        // (s − 2)/(s + 1) at fs = 1: the zero lies at s = 2 = 2·fs.
+        let analog = TransferFunction(numerator: [1, -2], denominator: [1, 1], domain: .analog)
+        let digital = try analog.bilinear(sampleRate: 1)
+        #expect(digital.denominator.coefficients == [1, -1.0 / 3])
+        #expect(digital.numerator.coefficients == [-4.0 / 3], "one coefficient shorter: read as powers of z, or pad it in front for z⁻¹")
+        // H_d(e^{jω}) = H_a(j·2fs·tan(ω/2)), with H_a in zero-pole form.
+        let zeroPoleGain = ZeroPoleGain(zeros: [Complex(2)], poles: [Complex(-1)], gain: 1, domain: .analog)
+        let frequencies = (1 ..< 64).map { Double($0) * 0.049 }
+        let warped = frequencies.map { 2 * tan($0 / 2) }
+        expectResponseClose(try digital.frequencyResponse(at: frequencies), try zeroPoleGain.frequencyResponse(at: warped), relativeToPeak: 1e-13,
+                            "the shorter numerator, against the zero-pole form", measure: "B-BL-3 numerator vanishing at 2·fs, response against the zero-pole form, relative to the peak")
+    }
 }

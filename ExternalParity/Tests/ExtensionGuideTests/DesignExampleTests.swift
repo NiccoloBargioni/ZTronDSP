@@ -73,6 +73,25 @@ struct DesignExampleTests {
             #expect(parameter == "order")
         }
     }
+
+    /// A strategy written the same way: `EvenOrderRounding`, a `RollOffRounding`.
+    @Test func aRoundingRuleOfItsOwnGivesTheNextEvenOrder() throws {
+        let between = LowPass(.butterworth, cutoff: .hertz(1_000), rollOff: .decibelsPerOctave(25), rounding: .evenOrder)
+        #expect(try between.design(sampleRate: 48_000).iir?.order == 6, "25 dB per octave: order 5 rounded up, and the next even order")
+        let four = LowPass(.butterworth, cutoff: .hertz(1_000), rollOff: .decibelsPerOctave(24), rounding: .evenOrder)
+        #expect(try four.design(sampleRate: 48_000).iir?.order == 4)
+        // The modifier takes it the same way, and the plan compiles and runs.
+        let pipeline = Pipeline().lowPass(.butterworth, cutoff: .hertz(1_000), rollOff: .decibelsPerOctave(25), rounding: .evenOrder)
+        #expect(pipeline == Pipeline { between })
+        expectClose(try DesignExampleTests.gain(of: pipeline, at: 20), 1.0, .absolute(1.0e-3))
+        // A slope the rule cannot round is refused, with `rollOff`.
+        let error = #expect(throws: DSPError.self) { try EvenOrderRounding().order(for: .decibelsPerOctave(-24)) }
+        guard case .invalidParameter(_, let parameter, _)? = error else {
+            Issue.record("a negative slope: \(String(describing: error))")
+            return
+        }
+        #expect(parameter == "rollOff")
+    }
 }
 
 /// Row 8, a window: `Window.sine`, a custom window.

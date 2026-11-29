@@ -25,7 +25,7 @@ struct RollOffTests {
     private static let slopes = [2, 4, 8, 16].map { Double($0) * perOrder }
 
     private func rollOffDesign(_ family: any FilterFamily, _ response: FilterResponse, _ slope: Double, _ domain: IIRDesign.Domain,
-                               rounding: RollOffRounding = .exact()) throws -> IIRDesign {
+                               rounding: some RollOffRounding = .exact()) throws -> IIRDesign {
         func open(_ family: some FilterFamily) throws -> IIRDesign {
             try IIRDesign(family, response, rollOff: .decibelsPerOctave(slope), rounding: rounding, domain: domain)
         }
@@ -93,6 +93,26 @@ struct RollOffTests {
         }
     }
 
+    @Test func aDigitalHighPassFallsByExactlyTheSlopeUpToOrder512() throws {
+        // The octave that ends ten octaves below a 4 kHz cut-off at 48 kHz, the orders of the
+        // grid of CR-030 from 16 on. The falls are sums of logarithms over the zeros and poles.
+        let angle = 2 * Double.pi * 4_000 / Self.sampleRate
+        let lower = Complex(magnitude: 1, phase: angle / 2_048)
+        let upper = Complex(magnitude: 1, phase: angle / 1_024)
+        let families: [(String, any FilterFamily)] = [("Butterworth", ButterworthFamily()), ("Chebyshev I", Chebyshev1Family(ripple: .decibels(1)))]
+        for (name, family) in families {
+            for order in Self.gridOrders where order >= 16 {
+                let design = try Self.designByRollOff(family, .highPass(cutoff: 4_000), order: order, sampleRate: Self.sampleRate)
+                #expect(design.order == order, "\(name), order \(order)")
+                let rise = Self.logarithmicFall(design.zeroPoleGain.zeros, from: upper, to: lower)
+                    - Self.logarithmicFall(design.zeroPoleGain.poles, from: upper, to: lower)
+                let slope = Double(order) * Self.perOrder
+                expectClose(rise, slope, .absolute(0.5), "\(name), order \(order)")
+                Measurements.shared.record("D7 digital high-pass towards 0 Hz, orders 16…512, deviation from the slope, dB", abs(rise - slope), bound: 0.5)
+            }
+        }
+    }
+
     // MARK: Bounded: a digital low-pass, well below Nyquist
 
     @Test func aDigitalLowPassHasTheSlopeInOctavesThatEndBelowAThirtySecondOfTheSampleRate() throws {
@@ -124,6 +144,172 @@ struct RollOffTests {
             expectClose(measured, expected, .absolute(0.01), "\(slope) dB per octave")
             #expect(measured > slope + 0.5, "steeper than the nominal slope: \(measured) dB")
         }
+    }
+
+    // MARK: Bounded: the grid of CR-030 (fix cycle 1 of M4a)
+
+    /// The families of the grid: the all-pole ones, whose digital skirt §6.3.4 bounds.
+    private static var gridFamilies: [(name: String, family: any FilterFamily)] {
+        [("Butterworth", ButterworthFamily()), ("Chebyshev I", Chebyshev1Family(ripple: .decibels(1))),
+         ("Bessel, phase", BesselFamily(normalization: .phase)), ("Bessel, delay", BesselFamily(normalization: .delay)),
+         ("Bessel, magnitude", BesselFamily(normalization: .magnitude))]
+    }
+    private static let gridOrders = [1, 2, 3, 4, 8, 16, 23, 24, 25, 32, 64, 128, 256, 512]
+    private static let gridRates = [44_100.0, 48_000, 96_000]
+
+    /// A digital design whose order is given as a roll-off of `order` orders, the family opened
+    /// for the generic initialiser.
+    private static func designByRollOff(_ family: any FilterFamily, _ response: FilterResponse, order: Int,
+                                        sampleRate: Double) throws(DSPError) -> IIRDesign {
+        func open(_ family: some FilterFamily) throws(DSPError) -> IIRDesign {
+            try IIRDesign(family, response, rollOff: .decibelsPerOctave(Double(order) * Self.perOrder),
+                          domain: .digital(sampleRate: sampleRate))
+        }
+        return try open(family)
+    }
+
+    /// The upper end B of the octave that the proposed row of CR-030 allows: fs/32 up to order
+    /// 23, fs/(7·√n) above.
+    private static func octaveEnd(order: Int, sampleRate: Double) -> Double {
+        order <= 23 ? sampleRate / 32 : sampleRate / (7 * Double(order).squareRoot())
+    }
+
+    /// `Σ 20·log₁₀|r − x₁| − 20·log₁₀|r − x₂|` over `roots`: what a set of roots contributes to
+    /// a fall from `x₁` to `x₂`, as a sum of logarithms, so that a level below the smallest
+    /// double is still measured. A gain cancels in a fall.
+    private static func logarithmicFall(_ roots: [Complex], from first: Complex, to second: Complex) -> Double {
+        roots.reduce(0) { $0 + 20 * (log10(($1 - first).magnitude) - log10(($1 - second).magnitude)) }
+    }
+
+    /// The analog design's own distance from its asymptote over the image of the octave: the
+    /// prototype's fall between the normalised frequencies Ω/ω_c (low-pass) or (Ω² − ω₀²)/(β·Ω)
+    /// (band-pass), minus `n·20·log₁₀(Ω₂/Ω₁)`. Ω = 4·tan(π·f/fs) at the ends of the octave, and
+    /// ω_c, ω₀² and β come from the pre-warped edges: the scale of Ω cancels.
+    private static func asymptoticDeviation(_ prototype: ZeroPoleGain, band: Bool, cutoff: Double, sampleRate: Double,
+                                            octave: (lower: Double, upper: Double)) -> Double {
+        let warp = { (hertz: Double) in 4 * tan(Double.pi * hertz / sampleRate) }
+        let images = (lower: warp(octave.lower), upper: warp(octave.upper))
+        let normalised: (Double) -> Double
+        if band {
+            let lower = warp(cutoff / 2)
+            let upper = warp(cutoff)
+            let centreSquared = lower * upper
+            let width = upper - lower
+            normalised = { ($0 * $0 - centreSquared) / (width * $0) }
+        } else {
+            let edge = warp(cutoff)
+            normalised = { $0 / edge }
+        }
+        let first = Complex(0, normalised(images.lower))
+        let second = Complex(0, normalised(images.upper))
+        let fall = logarithmicFall(prototype.zeros, from: first, to: second) - logarithmicFall(prototype.poles, from: first, to: second)
+        return fall - Double(prototype.relativeDegree) * 20 * log10(images.upper / images.lower)
+    }
+
+    @Test func aDigitalSkirtFallsByTheSlopeOverTheGridOfCR030() throws {
+        var designed = 0
+        var refused: Set<String> = []
+        // The largest excess over the slope per family and response, the largest above order 23
+        // and the smallest, each with the case it lies at.
+        var largest: [String: (excess: Double, order: Int)] = [:]
+        var aboveOrder23: (excess: Double, at: String) = (-.infinity, "")
+        var smallest: (excess: Double, at: String) = (.infinity, "")
+        // The excess of each case at the three rates: the designs depend on f/fs only.
+        var byRate: [String: [Double]] = [:]
+        for (name, family) in Self.gridFamilies {
+            for order in Self.gridOrders {
+                let prototype: ZeroPoleGain
+                do throws(DSPError) {
+                    prototype = try family.prototype(order: order)
+                } catch {
+                    // Bessel above order 25, the largest order whose roots are verified.
+                    #expect(name.hasPrefix("Bessel") && order > 25, "\(name), order \(order): \(error)")
+                    for rate in Self.gridRates {
+                        for response in [FilterResponse.lowPass(cutoff: 100), .bandPass(from: 50, to: 100)] {
+                            let refusal = thrownError { _ = try Self.designByRollOff(family, response, order: order, sampleRate: rate) }
+                            #expect(refusal?.isUnsupportedConfiguration == true, "\(name), order \(order): \(String(describing: refusal))")
+                        }
+                    }
+                    continue
+                }
+                for rate in Self.gridRates {
+                    let end = Self.octaveEnd(order: order, sampleRate: rate)
+                    let octave = (lower: end / 2, upper: end)
+                    for band in [false, true] {
+                        // The cut-off: (B/2)/2^k for the smallest k ≥ 1 at which the prototype's
+                        // own skirt is within 0.01 dB of its asymptote over the image of the
+                        // octave. It is placed before the design is attempted.
+                        var cutoff = end / 4
+                        var deviation = Self.asymptoticDeviation(prototype, band: band, cutoff: cutoff, sampleRate: rate, octave: octave)
+                        while abs(deviation) >= 0.01 {
+                            cutoff /= 2
+                            deviation = Self.asymptoticDeviation(prototype, band: band, cutoff: cutoff, sampleRate: rate, octave: octave)
+                        }
+                        let response: FilterResponse = band ? .bandPass(from: cutoff / 2, to: cutoff) : .lowPass(cutoff: cutoff)
+                        let shape = band ? "band-pass" : "low-pass"
+                        let label = "\(name), order \(order), \(shape), \(rate) Hz"
+                        let design: IIRDesign
+                        do throws(DSPError) {
+                            design = try Self.designByRollOff(family, response, order: order, sampleRate: rate)
+                        } catch {
+                            // No double holds the gain of the design.
+                            guard case .invalidParameter(_, let parameter, let reason) = error else {
+                                Issue.record("\(label): \(error)")
+                                continue
+                            }
+                            #expect(parameter == "order", "\(label)")
+                            #expect(reason.contains("below the smallest positive double"), "\(label): \(reason)")
+                            refused.insert("\(name) \(shape) \(order) at \(rate)")
+                            continue
+                        }
+                        designed += 1
+                        #expect(design.order == order, "\(label)")
+                        let point = { (hertz: Double) in Complex(magnitude: 1, phase: 2 * Double.pi * hertz / rate) }
+                        let system = design.zeroPoleGain
+                        let fall = Self.logarithmicFall(system.zeros, from: point(octave.lower), to: point(octave.upper))
+                            - Self.logarithmicFall(system.poles, from: point(octave.lower), to: point(octave.upper))
+                        let slope = Double(order) * Self.perOrder
+                        let excess = fall - slope
+                        let predicted = Double(order) * 20 * log10(tan(Double.pi * end / rate) / (2 * tan(Double.pi * end / (2 * rate))))
+                        // The bound of the proposed row, and the identity: the excess is the
+                        // transform's formula plus the prototype's own distance from its asymptote.
+                        #expect(abs(excess) <= 0.5, "\(label): falls by \(fall) dB over the octave, the slope is \(slope) dB")
+                        #expect(abs(excess - predicted - deviation) <= 1e-9,
+                                "\(label): excess \(excess) dB, formula \(predicted) dB, prototype \(deviation) dB")
+                        Measurements.shared.record("D7 grid of CR-030: the identity, dB", abs(excess - predicted - deviation), bound: 1e-9)
+                        let key = "\(name), \(shape)"
+                        if excess > (largest[key]?.excess ?? -.infinity) { largest[key] = (excess, order) }
+                        if order > 23 && excess > aboveOrder23.excess { aboveOrder23 = (excess, "\(name), order \(order), \(shape)") }
+                        if excess < smallest.excess { smallest = (excess, "\(name), order \(order), \(shape)") }
+                        byRate["\(name), order \(order), \(shape)", default: []].append(excess)
+                    }
+                }
+            }
+        }
+        for (key, entry) in largest {
+            Measurements.shared.record("D7 grid of CR-030, \(key): the largest fall minus n·6.0206 dB (order \(entry.order))", entry.excess, bound: 0.5)
+        }
+        Measurements.shared.record("D7 grid of CR-030, above order 23: the largest fall minus n·6.0206 dB (\(aboveOrder23.at))", aboveOrder23.excess, bound: 0.5)
+        Measurements.shared.record("D7 grid of CR-030: the smallest fall minus n·6.0206 dB (\(smallest.at))", smallest.excess, bound: 0.5)
+        #expect(largest.count == 10, "every family has designs of both responses")
+        #expect(smallest.excess > 0, "the transform only steepens the skirt: \(smallest.excess) dB at \(smallest.at)")
+        let spread = byRate.values.map { ($0.max() ?? 0) - ($0.min() ?? 0) }.max() ?? .infinity
+        #expect(byRate.values.allSatisfy { $0.count == Self.gridRates.count }, "each designed case is designed at every rate")
+        #expect(spread <= 1e-9, "the three rates give the same falls: they differ by up to \(spread) dB")
+        Measurements.shared.record("D7 grid of CR-030: the largest difference of a fall between the three rates, dB", spread, bound: 1e-9)
+
+        // The refused set: the gain of these designs lies below the smallest positive double.
+        var expected: Set<String> = []
+        for rate in Self.gridRates {
+            for order in [256, 512] { expected.insert("Butterworth low-pass \(order) at \(rate)") }
+            for order in [128, 256, 512] {
+                expected.insert("Butterworth band-pass \(order) at \(rate)")
+                expected.insert("Chebyshev I low-pass \(order) at \(rate)")
+                expected.insert("Chebyshev I band-pass \(order) at \(rate)")
+            }
+        }
+        #expect(refused == expected, "refused: \(refused.sorted())")
+        #expect(designed == 297, "330 supported cases less the 33 refused")
     }
 
     // MARK: Band-pass: each skirt; the filter has twice the order

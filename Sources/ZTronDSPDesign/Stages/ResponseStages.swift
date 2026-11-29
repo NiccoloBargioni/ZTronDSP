@@ -72,12 +72,15 @@ public struct LowPass: SequenceStage, IIRSystemElement, FIRSystemElement {
     }
 
     /// An IIR filter whose order is given as a roll-off (§6.3.4): one order is 6.02 dB per
-    /// octave. For Butterworth, Chebyshev I and Bessel
-    /// filters it is the slope of the skirt well below the Nyquist frequency: within ±0.5 dB
-    /// per octave in octaves that end at or below a thirty-second of the sample rate, steeper
-    /// above, where the bilinear transform puts the zeros. For Chebyshev II and elliptic filters the
-    /// roll-off is nominal: it selects the order whose all-pole counterpart has that slope.
-    /// Usable on any thread.
+    /// octave. For Butterworth, Chebyshev I and Bessel filters it is the slope of the skirt
+    /// well below the Nyquist frequency. The bilinear transform puts the n zeros at the
+    /// Nyquist frequency, so the skirt steepens towards it: in the octave that ends at f it is
+    /// steeper than n·6.02 dB by about 2.17·n·(π·f/fs)² dB. It is within ±0.5 dB per octave
+    /// in octaves that end at or below a thirty-second of the sample rate for an order up to
+    /// 23, and at or below fs/(7·√n) for a higher order (CR-030), where the prototype's skirt
+    /// has reached its asymptote. For Chebyshev II and elliptic filters the roll-off is
+    /// nominal: it selects the order whose all-pole counterpart has that slope. Usable on any
+    /// thread.
     ///
     /// - Parameters:
     ///   - family: `.butterworth`, `.chebyshev1(ripple:)`, `.chebyshev2(stopband:)`,
@@ -86,13 +89,14 @@ public struct LowPass: SequenceStage, IIRSystemElement, FIRSystemElement {
     ///   - rollOff: The slope that sets the order: 6.02 dB per octave for each order.
     ///   - rounding: What to do with a slope that is not a whole number of orders:
     ///     `.exact()` (the default) rejects it when the plan is compiled, `.nearest` rounds,
-    ///     `.up` takes the next order.
+    ///     `.up` takes the next order; or a `RollOffRounding` of your own. The stage keeps the
+    ///     order the rule gives, not the rule, and a refusal surfaces when the plan is compiled.
     ///   - isActive: `true`, `false`, `.active`, `.bypassed`, or a SwiftUI `Binding<Bool>`.
     public init(
-        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) {
-        self.init(core: ResponseCore(.lowPass, family: family, edges: [cutoff], size: .rollOff(rollOff, rounding)), activation: isActive.stageActivation)
+        self.init(core: ResponseCore(.lowPass, family: family, edges: [cutoff], size: .rollOff(rollOff, rounding: rounding)), activation: isActive.stageActivation)
     }
 
     /// The IIR filter of the lowest order that meets a tolerance scheme (§6.3.2): at most
@@ -288,13 +292,14 @@ public struct HighPass: SequenceStage, IIRSystemElement, FIRSystemElement {
     ///   - rollOff: The slope that sets the order: 6.02 dB per octave for each order.
     ///   - rounding: What to do with a slope that is not a whole number of orders:
     ///     `.exact()` (the default) rejects it when the plan is compiled, `.nearest` rounds,
-    ///     `.up` takes the next order.
+    ///     `.up` takes the next order; or a `RollOffRounding` of your own. The stage keeps the
+    ///     order the rule gives, not the rule, and a refusal surfaces when the plan is compiled.
     ///   - isActive: `true`, `false`, `.active`, `.bypassed`, or a SwiftUI `Binding<Bool>`.
     public init(
-        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, cutoff: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) {
-        self.init(core: ResponseCore(.highPass, family: family, edges: [cutoff], size: .rollOff(rollOff, rounding)), activation: isActive.stageActivation)
+        self.init(core: ResponseCore(.highPass, family: family, edges: [cutoff], size: .rollOff(rollOff, rounding: rounding)), activation: isActive.stageActivation)
     }
 
     /// The IIR filter of the lowest order that meets a tolerance scheme (§6.3.2): at most
@@ -483,11 +488,15 @@ public struct BandPass: SequenceStage, IIRSystemElement, FIRSystemElement {
     }
 
     /// An IIR filter whose prototype order is given as a roll-off (§6.3.4): one order is
-    /// 6.02 dB per octave. For Butterworth, Chebyshev I and Bessel
-    /// filters it is the slope of each skirt: exact towards 0 Hz, and within ±0.5 dB per
-    /// octave well below the Nyquist frequency on the upper one. For Chebyshev II and elliptic
-    /// filters the roll-off is nominal: it selects the order whose all-pole counterpart has
-    /// that slope. Usable on any thread.
+    /// 6.02 dB per octave. For Butterworth, Chebyshev I and Bessel filters it is the slope of
+    /// each skirt: exact towards 0 Hz, and on the upper one the slope well below the Nyquist
+    /// frequency. The bilinear transform puts the n zeros at the Nyquist frequency, so the
+    /// skirt steepens towards it: in the octave that ends at f it is steeper than n·6.02 dB by
+    /// about 2.17·n·(π·f/fs)² dB. It is within ±0.5 dB per octave in octaves that end at or
+    /// below a thirty-second of the sample rate for an order up to 23, and at or below
+    /// fs/(7·√n) for a higher order (CR-030), where the prototype's skirt has reached its
+    /// asymptote. For Chebyshev II and elliptic filters the roll-off is nominal: it selects the
+    /// order whose all-pole counterpart has that slope. Usable on any thread.
     ///
     /// - Parameters:
     ///   - family: `.butterworth`, `.chebyshev1(ripple:)`, `.chebyshev2(stopband:)`,
@@ -498,13 +507,14 @@ public struct BandPass: SequenceStage, IIRSystemElement, FIRSystemElement {
     ///     order.
     ///   - rounding: What to do with a slope that is not a whole number of orders:
     ///     `.exact()` (the default) rejects it when the plan is compiled, `.nearest` rounds,
-    ///     `.up` takes the next order.
+    ///     `.up` takes the next order; or a `RollOffRounding` of your own. The stage keeps the
+    ///     order the rule gives, not the rule, and a refusal surfaces when the plan is compiled.
     ///   - isActive: `true`, `false`, `.active`, `.bypassed`, or a SwiftUI `Binding<Bool>`.
     public init(
-        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) {
-        self.init(core: ResponseCore(.bandPass, family: family, edges: [from, to], size: .rollOff(rollOff, rounding)),
+        self.init(core: ResponseCore(.bandPass, family: family, edges: [from, to], size: .rollOff(rollOff, rounding: rounding)),
                   activation: isActive.stageActivation)
     }
 
@@ -711,13 +721,14 @@ public struct BandStop: SequenceStage, IIRSystemElement, FIRSystemElement {
     ///     order.
     ///   - rounding: What to do with a slope that is not a whole number of orders:
     ///     `.exact()` (the default) rejects it when the plan is compiled, `.nearest` rounds,
-    ///     `.up` takes the next order.
+    ///     `.up` takes the next order; or a `RollOffRounding` of your own. The stage keeps the
+    ///     order the rule gives, not the rule, and a refusal surfaces when the plan is compiled.
     ///   - isActive: `true`, `false`, `.active`, `.bypassed`, or a SwiftUI `Binding<Bool>`.
     public init(
-        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: RollOffRounding = .exact(),
+        _ family: some FilterFamily, from: Frequency, to: Frequency, rollOff: RollOff, rounding: some RollOffRounding = .exact(),
         isActive: some ActivationSource = .active
     ) {
-        self.init(core: ResponseCore(.bandStop, family: family, edges: [from, to], size: .rollOff(rollOff, rounding)),
+        self.init(core: ResponseCore(.bandStop, family: family, edges: [from, to], size: .rollOff(rollOff, rounding: rounding)),
                   activation: isActive.stageActivation)
     }
 
