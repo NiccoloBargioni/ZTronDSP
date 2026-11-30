@@ -358,7 +358,8 @@ struct StabilityTests {
     // MARK: Row 19, the real and the power cepstrum (WP-509)
 
     /// The real cepstrum by its definition, in double precision, of the causal Hann frames: for
-    /// each of `floors`, the frames of `samples`.
+    /// each of `floors`, the frames of `samples`. The magnitude under the logarithm is raised to
+    /// the larger of the floor and 10⁻⁷ of the frame's largest magnitude.
     private func cepstra(of samples: [Float], frame: Int, hop: Int, floors: [Double]) throws -> [[[Double]]] {
         let window = try Window.hann.doubleSamples(count: frame)
         var result = [[[Double]]](repeating: [], count: floors.count)
@@ -366,8 +367,10 @@ struct StabilityTests {
         while start + frame <= samples.count {
             let spectrum = try DSP.realDFT((0 ..< frame).map { Double(samples[start + $0]) * window[$0] })
             let magnitudes = zip(spectrum.real, spectrum.imaginary).map { hypot($0, $1) }
+            let largest = magnitudes.max() ?? 0
             for (index, floor) in floors.enumerated() {
-                let values = try DSP.inverseRealDFT(real: magnitudes.map { log(max($0, floor)) }, imaginary: [Double](repeating: 0, count: magnitudes.count))
+                let raised = max(floor, 1e-7 * largest)
+                let values = try DSP.inverseRealDFT(real: magnitudes.map { log(max($0, raised)) }, imaginary: [Double](repeating: 0, count: magnitudes.count))
                 result[index].append(Array(values.prefix(frame / 2 + 1)))
             }
             start += hop
@@ -435,7 +438,10 @@ struct StabilityTests {
                 .process([Float](repeating: 0, count: real.count * 512), format: mono48)
             #expect(frames.count == real.count && frames.allSatisfy { $0.count == 513 }, "floor \(floor): \(frames.count) frames")
             for (index, frame) in frames.enumerated() where index < real.count {
-                let logarithm = zip(real[index], imaginary[index]).map { log(max(hypot(Double($0), Double($1)), floor)) }
+                // The magnitude raised to the larger of the floor and 10⁻⁷ of the frame's largest.
+                let magnitudes = zip(real[index], imaginary[index]).map { hypot(Double($0), Double($1)) }
+                let raised = max(floor, 1e-7 * (magnitudes.max() ?? 0))
+                let logarithm = magnitudes.map { log(max($0, raised)) }
                 let exact = try DSP.inverseRealDFT(real: logarithm, imaginary: [Double](repeating: 0, count: logarithm.count))
                 let scale = logarithm.reduce(0) { max($0, abs($1)) }
                 for (value, truth) in zip(frame, exact) {

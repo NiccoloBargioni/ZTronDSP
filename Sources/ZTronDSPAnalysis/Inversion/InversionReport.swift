@@ -78,8 +78,10 @@ public struct InversionMeasurement: Hashable, Sendable {
     /// The largest magnitude of `original − reconstruction`.
     public let largestError: Double
     /// The largest error relative to the largest value it is held against: the peak of the
-    /// signal for samples, the maximum of its own frame for frames (§6.1). 0 when the original
-    /// is zero everywhere and so is the error.
+    /// signal for samples, the maximum of its own frame for frames (§6.1). A frame whose
+    /// original is zero everywhere is held against the peak of the whole signal, and is
+    /// infinite when that is 0 and its error is not. 0 when the original is zero everywhere and
+    /// so is the error.
     public let relativeError: Double
     /// Values compared.
     public let count: Int
@@ -96,6 +98,7 @@ public struct InversionMeasurement: Hashable, Sendable {
     public init(_ roundTrip: InversionRoundTrip) {
         let count = roundTrip.original.count
         var power = 0.0, noise = 0.0, largest = 0.0, peak = 0.0, relative = 0.0
+        var silentError = 0.0
         let frame = roundTrip.frameLength
         var start = 0
         // Frame by frame; samples are one frame.
@@ -112,11 +115,11 @@ public struct InversionMeasurement: Hashable, Sendable {
             }
             largest = Swift.max(largest, frameError)
             peak = Swift.max(peak, framePeak)
-            if framePeak > 0 { relative = Swift.max(relative, frameError / framePeak) }
+            if framePeak > 0 { relative = Swift.max(relative, frameError / framePeak) } else { silentError = Swift.max(silentError, frameError) }
             start = end
         }
-        // An error where the original holds nothing is held against the whole signal's peak.
-        if relative == 0, largest > 0 { relative = peak > 0 ? largest / peak : .infinity }
+        // The error of a frame where the original holds nothing is held against the whole signal's peak.
+        if silentError > 0 { relative = Swift.max(relative, peak > 0 ? silentError / peak : .infinity) }
         self.init(signalToNoiseRatio: count == 0 ? 0 : (noise > 0 ? 10 * log10(Swift.max(power, 1e-300) / noise) : .infinity),
                   largestError: largest, relativeError: relative, count: count)
     }

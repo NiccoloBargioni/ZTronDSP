@@ -12,6 +12,9 @@ final class LevelNode: AnalysisNode {
     private let framer: Framer
     private let mixer: ChannelMixer
     private let bound: Vector.Bound
+    /// The level of the largest finite sample, 20·log₁₀(3.4028235·10³⁸) = 770.6368 dB: no value
+    /// is above it, and a frame that holds an infinity reads it (NUM-1).
+    private let ceiling: Double
     private var position = 0
 
     var latencyFrames: Int { 0 }
@@ -23,6 +26,7 @@ final class LevelNode: AnalysisNode {
         self.sampleRate = sampleRate
         self.bound = bound
         self.mixer = mixer
+        ceiling = DSP.decibels(fromAmplitude: Double(Float.greatestFiniteMagnitude))
         framer = try Framer(frameSize: window, hopSize: hop, alignment: .causal)
         settlingFrames = window
     }
@@ -42,14 +46,17 @@ final class LevelNode: AnalysisNode {
                     let decibels: Double
                     switch kind {
                     case .rms:
-                        decibels = DSP.decibels(fromPower: Double(bound.meanSquare(view, window)))
+                        // A single-precision sum of squares overflows above 3.4·10³⁸; the frame is then
+                        // summed again in double precision, which holds every finite frame.
+                        let fast = bound.meanSquare(view, window)
+                        decibels = DSP.decibels(fromPower: fast.isFinite ? Double(fast) : LevelNode.meanSquareInDouble(view, window))
                     case .peak:
                         var peak: Float = 0
                         vDSP_maxmgv(view, 1, &peak, vDSP_Length(window))
                         decibels = DSP.decibels(fromAmplitude: Double(peak))
                     }
                     // A value describes the window that ends at its newest sample.
-                    output.emit(scalar: ScalarFrame(value: Float(decibels), confidence: 1),
+                    output.emit(scalar: ScalarFrame(value: Float(Swift.min(decibels, ceiling)), confidence: 1),
                                 time: input.time + Double(framer.framePosition - origin) / sampleRate)
                     framer.advance()
                 }
@@ -62,6 +69,22 @@ final class LevelNode: AnalysisNode {
     func reset() {
         framer.reset()
         position = 0
+    }
+
+    /// The mean square of `count` samples, summed in double precision: finite for every finite
+    /// input (at most 2²⁸ squares, each at most 1.2·10⁷⁷).
+    #if ZTRONDSP_PERF_ANNOTATIONS
+    @_noAllocation @_noLocks
+    #endif
+    static func meanSquareInDouble(_ samples: UnsafePointer<Float>, _ count: Int) -> Double {
+        var sum = 0.0
+        var index = 0
+        while index < count {
+            let value = Double(samples[index])
+            sum += value * value
+            index &+= 1
+        }
+        return sum / Double(count)
     }
 }
 

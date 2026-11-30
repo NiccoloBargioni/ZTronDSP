@@ -28,6 +28,7 @@ struct InverseSTFTTests {
         STFT(frame: 1_024, hop: 128, window: .kaiser(beta: 6), normalization: .power),
         STFT(frame: 2_048, hop: 512, alignment: .centered), STFT(frame: 960, hop: 240, window: .hamming, paddedTo: 1_024, alignment: .centered),
         STFT(frame: 1_024, hop: 512, window: .hann.symmetric, normalization: .amplitude, alignment: .centered),
+        STFT(frame: 4_096, hop: 1_024, normalization: .power),
     ])
     func theRoundTripReconstructsTheSignal(stft: STFT) throws {
         let (output, delay) = try roundTrip(stft)
@@ -40,6 +41,23 @@ struct InverseSTFTTests {
         let reference = Array(signal[first ..< first + reconstructed.count])
         let ratio = signalToNoise(reconstructed, reference)
         #expect(ratio >= 100, "SNR \(ratio) dB for \(stft.window), frame \(stft.frame), hop \(stft.hop), \(stft.alignment)")
+    }
+
+    /// A-13: in causal framing one frame alone covers the first samples, and the overlap-add divides that frame's
+    /// round-off by the window there; where Σw² is at or below the floor (input samples 0 … 4 of Hann 4 096) the
+    /// output is 0.
+    @Test func theCausalStartCarriesTheTransformsRoundOff() throws {
+        let stft = STFT(frame: 4_096, hop: 1_024, normalization: .power)
+        let (output, delay) = try roundTrip(stft)
+        #expect(output[delay ..< delay + 5].allSatisfy { $0 == 0 }, "input samples 0 … 4 come out as 0")
+        let length = output.count - delay
+        /// The largest error over input samples `range`.
+        func largestError(_ range: Range<Int>) -> Float { range.map { abs(output[delay + $0] - signal[$0]) }.max() ?? 0 }
+        let start = largestError(5 ..< 1_024), steady = largestError(4_096 ..< length)
+        #expect(start >= 100 * steady, "largest error \(start) over input samples 5 ..< 1 024, \(steady) from 4 096 on")
+        let whole = signalToNoise(Array(output[delay...]), Array(signal[..<length]))
+        let fromOneFrame = signalToNoise(Array(output[(delay + 4_096)...]), Array(signal[4_096 ..< length]))
+        print("measured A-13: causal Hann 4 096/1 024, .power, \(length) samples: input samples 0 … 4 out as \(Array(output[delay ..< delay + 5])); largest error over 5 ..< 64 \(largestError(5 ..< 64)), over 64 ..< 1 024 \(largestError(64 ..< 1_024)), over 1 024 ..< 4 096 \(largestError(1_024 ..< 4_096)), from 4 096 on \(steady); SNR \(whole) dB over the whole output, \(fromOneFrame) dB from sample 4 096")
     }
 
     @Test func centredFramingReconstructsFromTheFirstSample() throws {
@@ -103,6 +121,31 @@ struct InverseSTFTTests {
         #expect(failure(STFT(frame: 1_024, hop: 512, window: .custom { $0 < 0.25 ? 1 : 0 })) != nil, "a quarter of every hop is weighed by no frame")
         #expect(failure(STFT(frame: 1_024, hop: 512, window: .custom { $0 < 0.5 ? 1 : 0 })) == nil, "every sample is reached by a frame that weighs it")
         #expect(failure(STFT(frame: 1_024, hop: 768)) == nil && failure(STFT(frame: 1_024, hop: 1)) == nil)
+    }
+
+    /// A-2, B-1: a synthesis window that is usable in double precision and not in single, whose
+    /// samples overflow to ∞ or underflow to 0 when they are rounded, is refused when the
+    /// pipeline is attached (WIN-3).
+    @Test func anUnusableWindowIsRefusedAtAttach() throws {
+        let signal = TestSignal.whiteNoise(count: 256, seed: 1)
+        let unusable: [(name: String, value: @Sendable (Double) -> Double)] = [
+            ("1e39", { _ in 1e39 }), ("3.5e38", { _ in 3.5e38 }), ("4e38 at t = 1/2", { t in t == 0.5 ? 4e38 : 1 }),
+            ("1e-50", { _ in 1e-50 }), ("1e-46", { _ in 1e-46 }),
+        ]
+        for (name, value) in unusable {
+            let sink = CollectingSink<Samples>()
+            do {
+                try Pipeline { STFT(frame: 64, hop: 16); InverseSTFT(window: .custom(value)); Emit(to: sink) }.run(on: signal, format: mono48)
+                let output = sink.samples
+                Issue.record("\(name): attached, and emitted \(output.count) samples, \(output.filter { !$0.isFinite }.count) not finite, \(output.filter { $0 == 0 }.count) zero")
+            } catch {
+                guard case .invalidParameter(_, "window", let reason) = error else {
+                    Issue.record("\(name): \(error)")
+                    continue
+                }
+                #expect(reason.contains("in single precision"), "\(name): \(reason)")
+            }
+        }
     }
 
     @Test func itNeedsTheScopeOfAnSTFT() throws {

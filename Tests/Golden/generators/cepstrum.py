@@ -2,8 +2,11 @@
 
 The cepstra (WP-509). The table of STG-2 names "NumPy from the definitions" for them:
 
-    real cepstrum     irfft(ln max(|X|, floor))                    quefrencies 0 … N/2
-    power cepstrum    irfft(ln max(|X|², floor))²                  quefrencies 0 … N/2
+    real cepstrum     irfft(ln max(|X|, max(floor, 1e-7·max|X|)))        quefrencies 0 … N/2
+    power cepstrum    irfft(ln max(|X|², max(floor, 1e-14·max|X|²)))²    quefrencies 0 … N/2
+
+with max|X| over each frame's bins: below 10⁻⁷ of the frame's largest magnitude, the
+single-precision transform's own error floor, a bin holds round-off (§6.1, CR-039 item 2).
 
 evaluated with NumPy on X, the causal frames of the fixture from librosa 0.11.0 (oracle form):
 
@@ -55,8 +58,11 @@ for name, samples in FIXTURES:
                             window="hann", center=False, dtype=numpy.complex128, pad_mode="reflect", out=None).T
     _golden.cross_check(f"stft {name}", spectrum, _spectral.stft(numpy, samples, FRAME, HOP, window, FRAME, False), 1e-12)
     magnitude = numpy.abs(spectrum)
-    real = numpy.fft.irfft(numpy.log(numpy.maximum(magnitude, FLOOR)), n=FRAME, axis=-1, norm="backward")[:, :FRAME // 2 + 1]
-    power = numpy.fft.irfft(numpy.log(numpy.maximum(magnitude ** 2, FLOOR)), n=FRAME, axis=-1, norm="backward")[:, :FRAME // 2 + 1] ** 2
+    largest = numpy.max(magnitude, axis=-1, keepdims=True)
+    real = numpy.fft.irfft(numpy.log(numpy.maximum(magnitude, numpy.maximum(FLOOR, 1e-7 * largest))), n=FRAME, axis=-1,
+                           norm="backward")[:, :FRAME // 2 + 1]
+    power = numpy.fft.irfft(numpy.log(numpy.maximum(magnitude ** 2, numpy.maximum(FLOOR, 1e-14 * largest ** 2))), n=FRAME, axis=-1,
+                            norm="backward")[:, :FRAME // 2 + 1] ** 2
     cases.append(_golden.case(f"cepstrum-{name}", {
         "frame": FRAME, "hop": HOP, "floor": FLOOR, "frames": int(real.shape[0]), "sampleRate": RATE},
         {"real": _golden.raw_array(TARGET, f"cepstrum_real_{name}.f64", real, dtype="f64"),

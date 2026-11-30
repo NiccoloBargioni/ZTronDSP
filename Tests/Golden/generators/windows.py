@@ -11,7 +11,7 @@ numpy, scipy = _golden.oracle()
 from scipy import signal
 
 cases = []
-for count in (2, 5, 16, 63, 64, 1024):
+for count in (2, 5, 16, 63, 64, 1024, 4096):
     for symmetric in (False, True):
         span = count - 1 if symmetric else count
         shapes = [

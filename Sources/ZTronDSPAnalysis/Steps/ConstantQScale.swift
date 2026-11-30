@@ -146,6 +146,9 @@ public struct ConstantQScale: ContextDependentStep {
             name: "ConstantQScale", key: Key(geometry: geometry, binCount: bins, window: window, sparsity: sparsity, isSquared: isSquared, isDense: isDense),
             output: .real(count: geometry.binCount), scope: .axis(geometry.axis)
         ) { () throws(DSPError) -> any AnalysisNode in
+            // The longest atom carries the window's shape; atoms of other lengths overlap in no
+            // constant way, so the report has no overlap-add lines (WIN-5).
+            if window.isLogged { WindowDiagnostics.logAttachment(of: window, frame: geometry.atomLength(ofBin: 0), hop: nil) }
             let projection = try ConstantQProjection(geometry: geometry, binCount: bins, window: window, sparsity: sparsity, squared: isSquared)
             if isDense { return try DenseConstantQNode(projection) }
             return try BandedConstantQNode(projection, crossovers: crossovers, requested: requested)

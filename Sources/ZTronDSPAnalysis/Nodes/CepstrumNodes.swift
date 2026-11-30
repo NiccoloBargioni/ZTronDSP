@@ -11,6 +11,9 @@ import ZTronDSPCore
 final class CepstrumNode: AnalysisNode {
     private let kind: CepstrumKind
     private let floor: Double
+    /// The least share of the frame's largest |X|² a bin is raised to: 10⁻¹⁴, which is 10⁻⁷ of
+    /// the largest magnitude, for `.real` and `.power`, and 0 for `.complex` (`Cepstrum.relativeFloor`).
+    private let relativeThreshold: Double
     private let length: Int
     private let bins: Int
     private let transform: DoubleDFT
@@ -26,6 +29,7 @@ final class CepstrumNode: AnalysisNode {
     init(kind: CepstrumKind, floor: Double, length: Int) throws(DSPError) {
         self.kind = kind
         self.floor = floor
+        relativeThreshold = kind == .complex ? 0 : Cepstrum.relativeFloor * Cepstrum.relativeFloor
         self.length = length
         bins = length / 2 + 1
         transform = try DoubleDFT(length: length)
@@ -49,6 +53,12 @@ final class CepstrumNode: AnalysisNode {
         var split = DSPDoubleSplitComplex(realp: real.baseAddress, imagp: imaginary.baseAddress)
         vDSP_zvmagsD(&split, 1, logarithm.baseAddress, 1, count)
         var threshold = kind == .power ? floor : floor * floor
+        if relativeThreshold > 0 {
+            // Bins below the single-precision transform's own error floor hold round-off, not signal (§6.1).
+            var largest = 0.0
+            vDSP_maxvD(logarithm.baseAddress, 1, &largest, count)
+            threshold = Swift.max(threshold, relativeThreshold * largest)
+        }
         vDSP_vthrD(logarithm.baseAddress, 1, &threshold, logarithm.baseAddress, 1, count)
         vvlog(logarithm.baseAddress, logarithm.baseAddress, &size)
         if kind != .power {
@@ -61,18 +71,7 @@ final class CepstrumNode: AnalysisNode {
         if kind == .complex {
             vvatan2(phase.baseAddress, imaginary.baseAddress, real.baseAddress, &size)
             let angles = phase.baseAddress
-            // Unwrap along the bins: a step of more than π is taken to be a wrap.
-            var previous = angles[0]
-            var turns = 0.0
-            var bin = 1
-            while bin < bins {
-                let wrapped = angles[bin]
-                let step = wrapped - previous
-                if step > .pi { turns -= 2 * .pi } else if step < -.pi { turns += 2 * .pi }
-                previous = wrapped
-                angles[bin] = wrapped + turns
-                bin &+= 1
-            }
+            CepstrumNode.unwrap(angles, count: bins)
             // Bin 0 of a real signal is real: its phase is 0 or π, which is a sign. With the
             // sign taken out the phase starts at 0, and at the Nyquist bin it is a whole number
             // of half turns: the delay, in samples. Take the ramp of that delay out.
@@ -80,11 +79,7 @@ final class CepstrumNode: AnalysisNode {
             if real.baseAddress[0] < 0 { sign = -1 }
             delay = ((angles[bins - 1] - base) / .pi).rounded()
             let slope = .pi * delay / Double(bins - 1)
-            bin = 0
-            while bin < bins {
-                angles[bin] = angles[bin] - base - slope * Double(bin)
-                bin &+= 1
-            }
+            CepstrumNode.removeRamp(angles, count: bins, base: base, slope: slope)
         } else {
             phase.clear()
         }
@@ -107,6 +102,36 @@ final class CepstrumNode: AnalysisNode {
     }
 
     func reset() {}
+
+    /// Unwraps the phase along the `count` bins: a step of more than π is taken to be a wrap.
+    #if ZTRONDSP_PERF_ANNOTATIONS
+    @_noAllocation @_noLocks
+    #endif
+    static func unwrap(_ angles: UnsafeMutablePointer<Double>, count: Int) {
+        var previous = angles[0]
+        var turns = 0.0
+        var bin = 1
+        while bin < count {
+            let wrapped = angles[bin]
+            let step = wrapped - previous
+            if step > .pi { turns -= 2 * .pi } else if step < -.pi { turns += 2 * .pi }
+            previous = wrapped
+            angles[bin] = wrapped + turns
+            bin &+= 1
+        }
+    }
+
+    /// Takes `base` and the ramp of `slope` per bin out of the phase of the `count` bins.
+    #if ZTRONDSP_PERF_ANNOTATIONS
+    @_noAllocation @_noLocks
+    #endif
+    static func removeRamp(_ angles: UnsafeMutablePointer<Double>, count: Int, base: Double, slope: Double) {
+        var bin = 0
+        while bin < count {
+            angles[bin] = angles[bin] - base - slope * Double(bin)
+            bin &+= 1
+        }
+    }
 }
 
 /// The node of `InverseCepstrum`: transform, exponential, the delay and the sign put back.
@@ -148,12 +173,7 @@ final class InverseCepstrumNode: AnalysisNode {
         let delay = (Double(values[length]) * Double(length)).rounded()
         var sign: Double = values[length + 1] < 0 ? -1 : 1
         let slope = .pi * delay / Double(bins - 1)
-        let angles = phase.baseAddress
-        var bin = 0
-        while bin < bins {
-            angles[bin] += slope * Double(bin)
-            bin &+= 1
-        }
+        InverseCepstrumNode.addRamp(phase.baseAddress, count: bins, slope: slope)
         vvexp(magnitude.baseAddress, logarithm.baseAddress, &size)
         vvsincos(sine.baseAddress, cosine.baseAddress, phase.baseAddress, &size)
         vDSP_vsmulD(magnitude.baseAddress, 1, &sign, magnitude.baseAddress, 1, count)
@@ -168,6 +188,18 @@ final class InverseCepstrumNode: AnalysisNode {
     }
 
     func reset() {}
+
+    /// Puts the ramp of `slope` per bin back into the phase of the `count` bins.
+    #if ZTRONDSP_PERF_ANNOTATIONS
+    @_noAllocation @_noLocks
+    #endif
+    static func addRamp(_ angles: UnsafeMutablePointer<Double>, count: Int, slope: Double) {
+        var bin = 0
+        while bin < count {
+            angles[bin] += slope * Double(bin)
+            bin &+= 1
+        }
+    }
 }
 
 /// The node of `Lifter`: the cepstrum times a table computed once.

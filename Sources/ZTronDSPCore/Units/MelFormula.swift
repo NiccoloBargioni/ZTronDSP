@@ -1,7 +1,8 @@
 import Foundation
 
-/// A mapping between hertz and the mel scale (§6.11). The two functions are exact inverses of
-/// each other.
+/// A mapping between hertz and the mel scale (§6.11). The two functions are inverses of each
+/// other: for the stock formulas a round trip returns a frequency from 10⁻⁹ Hz to 96 kHz within
+/// 10⁻⁹ of itself, relative (measured: within 1.5·10⁻¹⁵).
 ///
 /// A strategy (§5.3): pass `.slaney` or `.htk`, or a conformer of your own, wherever a formula
 /// is asked for. Conformers are immutable values, usable on any thread; the stock ones do not

@@ -17,8 +17,10 @@ extension FeedSnapshot: MATLABExportable {
     ///
     /// Runs in the background (BG-1, MAT-6), from any context, and allocates the text it returns.
     ///
-    /// - Throws: `DSPError.exportTooLarge` for more than four million values (MAT-4);
-    ///   `DSPError.cancelled`.
+    /// - Throws: `DSPError.invalidParameter` for values that do not fill the snapshot's layout
+    ///   (§9.3): `times.count` columns of `rowCount` values, two for a waveform;
+    ///   `DSPError.exportTooLarge` for more than four million values (MAT-4), before anything is
+    ///   copied; `DSPError.cancelled`.
     public func matlabScript() async throws(DSPError) -> String {
         let snapshot = self
         return try await BackgroundWork.run { checkpoint throws(DSPError) in
@@ -28,6 +30,7 @@ extension FeedSnapshot: MATLABExportable {
     }
 
     func script() throws(DSPError) -> MATLABScript {
+        try checkLayout()
         switch content {
         case .waveform:
             var script = try MATLABScript()
@@ -48,6 +51,10 @@ extension FeedSnapshot: MATLABExportable {
             return script
         case .heatmap:
             let rows = rowCount, columns = columnCount
+            // The size is checked before the transposed copy is made, with the figures `matrix` gives.
+            guard values.count <= MATLABScript.elementLimit else {
+                throw .exportTooLarge(elements: values.count, limit: MATLABScript.elementLimit)
+            }
             // The snapshot holds column after column; a MATLAB matrix is written row after row.
             var matrix = [Float](repeating: 0, count: rows * columns)
             for column in 0 ..< columns {
@@ -68,6 +75,23 @@ extension FeedSnapshot: MATLABExportable {
                 .ylabel(isEven ? label : "row (\(label) in row_values)")
                 .title("Heat map")
             return script
+        }
+    }
+
+    /// Refuses a snapshot whose values do not fill the layout its content names (§9.3). A heat
+    /// map has `rowCount` rows, and a waveform two (the least and the greatest value of each
+    /// column), with one column per time. The empty snapshot is valid whatever its row count.
+    func checkLayout() throws(DSPError) {
+        let columns = times.count
+        if content == .waveform, rowCount != 2, !(values.isEmpty && columns == 0) {
+            throw .invalidParameter(stage: .none, parameter: "rowCount",
+                                    reason: "a waveform snapshot has two rows, the least and the greatest value of each column, not \(rowCount)")
+        }
+        let (expected, overflow) = rowCount.multipliedReportingOverflow(by: columns)
+        guard !overflow, values.count == expected else {
+            throw .invalidParameter(stage: .none, parameter: "values", reason: overflow
+                ? "\(columns) columns of \(rowCount) rows are more values than a snapshot can hold"
+                : "\(values.count) values do not fill \(columns) columns of \(rowCount) rows")
         }
     }
 

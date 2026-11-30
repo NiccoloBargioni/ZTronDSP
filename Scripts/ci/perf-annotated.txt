@@ -18,6 +18,10 @@ Sources/ZTronDSPCore/Toolkit/Vector.swift | meanSquareSIMD
 Sources/ZTronDSPCore/Toolkit/Vector.swift | minimumSIMD
 Sources/ZTronDSPCore/Toolkit/Vector.swift | maximumSIMD
 Sources/ZTronDSPAnalysis/Nodes/ConstantQNodes.swift | multiply
+Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | unwrap
+Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | removeRamp
+Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | addRamp
+Sources/ZTronDSPAnalysis/Nodes/LevelAndWaveformNodes.swift | meanSquareInDouble
 Sources/ZTronDSPCore/Toolkit/RateChange.swift | subsample
 Sources/ZTronDSPCore/Toolkit/RateChange.swift | upsample
 Sources/ZTronDSPCore/Toolkit/Ramp.swift | render

@@ -200,10 +200,54 @@ struct CepstrumTests {
             .map { $0 * 0.3 }
         let pitches: [ScalarFrame] = try Pipeline { STFT(frame: 4_096, hop: 512); Cepstrum(.real); CepstralPitch(range: .hertz(80 ... 600)) }
             .process(fixture, format: mono48)
+        let errors = pitches.map { abs(Double($0.value) - fundamental) / fundamental }, confidences = pitches.map { $0.confidence }
+        print("measured WP-511: \(fundamental) Hz: \(pitches.count) frames, worst \(100 * (errors.max() ?? 0)) %, confidence \(confidences.min() ?? 0) … \(confidences.max() ?? 0)")
         #expect(pitches.count == 25)
         #expect(pitches.allSatisfy { abs(Double($0.value) - fundamental) <= 0.01 * fundamental },
                 "\(fundamental) Hz: \(pitches.map { $0.value }.min() ?? 0) … \(pitches.map { $0.value }.max() ?? 0)")
         #expect(pitches.allSatisfy { $0.confidence > 0.5 && $0.confidence <= 1 })
+    }
+
+    @Test(arguments: [97.0, 233, 415.3])
+    func theCepstralPitchOfALowHarmonicFixtureIsWithinOnePerCentOnEveryFrame(frequency: Double) throws {
+        // Audit A's fixture (GA-1): 16 partials of amplitude 1/k, ×0.3, 32 768 samples at 48 kHz. Of the 2 049
+        // bins of a 97 Hz frame, 1 815 to 1 875 lie below 10⁻⁷ of its largest, where the single-precision
+        // transform holds round-off: the logarithm is floored there, so their structure does not compete with
+        // the peak at the pitch's quefrency.
+        let fixture = TestSignal.harmonic(fundamental: frequency, amplitudes: (1 ... 16).map { 1 / Double($0) }, sampleRate: 48_000, count: 32_768)
+            .map { $0 * 0.3 }
+        let pitches: [ScalarFrame] = try Pipeline { STFT(frame: 4_096, hop: 512); Cepstrum(.real); CepstralPitch(range: .hertz(80 ... 600)) }
+            .process(fixture, format: mono48)
+        let errors = pitches.map { abs(Double($0.value) - frequency) / frequency }, confidences = pitches.map { $0.confidence }
+        print("measured WP-511: \(frequency) Hz: \(pitches.count) frames, worst \(100 * (errors.max() ?? 0)) %, confidence \(confidences.min() ?? 0) … \(confidences.max() ?? 0)")
+        #expect(pitches.count == 57)
+        #expect(errors.allSatisfy { $0 <= 0.01 },
+                "\(frequency) Hz: \(errors.filter { $0 > 0.01 }.count) of \(pitches.count) frames off by more than 1 %, the worst by \(100 * (errors.max() ?? 0)) %")
+        #expect(confidences.allSatisfy { $0 > 0.5 && $0 <= 1 }, "\(frequency) Hz: confidence \(confidences.min() ?? 0) … \(confidences.max() ?? 0)")
+    }
+
+    @Test func theFloorUnderTheLogarithmIsRelativeToTheFrame() throws {
+        // One spectrum of 513 bins (N = 1 024): bin 0 at 1 000, every other at 10⁻⁶. An even log spectrum of N
+        // points, L₀ at bin 0 and L elsewhere, has c[0] = (L₀ + (N − 1)·L) / N and c[n] = (L₀ − L) / N for n ≠ 0.
+        // 10⁻⁷ of the largest magnitude is 10⁻⁴, above 10⁻⁶: for .real and .power every other bin is raised to it.
+        var real = [Float](repeating: 1e-6, count: 513)
+        real[0] = 1_000
+        let imaginary = [Float](repeating: 0, count: 513)
+        func cepstrum(_ step: Cepstrum) throws -> [Float] {
+            let frames: [[Float]] = try Pipeline { ComplexFrameSequence(real: [real], imaginary: [imaginary], hop: 512); step }
+                .process([Float](repeating: 0, count: 512), format: mono48)
+            return try #require(frames.first)
+        }
+        let count = 1_024.0
+        let plain = try cepstrum(Cepstrum(.real))
+        expectClose(Double(plain[0]), (log(1_000) + (count - 1) * log(1e-4)) / count, .relative(1e-6), ".real, c[0]")
+        expectClose(Double(plain[1]), (log(1_000) - log(1e-4)) / count, .relative(1e-6), ".real, c[1]")
+        let power = try cepstrum(Cepstrum(.power))
+        expectClose(Double(power[0]), pow((log(1e6) + (count - 1) * log(1e-8)) / count, 2), .relative(1e-6), ".power, c[0]: 10⁻¹⁴ of the largest |X|²")
+        let complex = try cepstrum(Cepstrum(.complex))
+        expectClose(Double(complex[0]), (log(1_000) + (count - 1) * log(1e-6)) / count, .relative(1e-6), ".complex keeps the stated floor alone")
+        let stated = try cepstrum(Cepstrum(.real, floor: 1e-2))
+        expectClose(Double(stated[0]), (log(1_000) + (count - 1) * log(1e-2)) / count, .relative(1e-6), "a stated floor above it wins")
     }
 
     @Test func theConfidenceIsHigherOnAHarmonicFixtureThanOnWhiteNoise() throws {

@@ -22,8 +22,11 @@ public enum LevelKind: Hashable, Sendable {
 ///
 /// The transforming spelling, `Level<Scalar>`, starts a scalar track at `1 / hop` values per
 /// second; a value's time is the time of the newest sample of its window. Silence reads the
-/// floor of the decibel conversions, −160 dB, with confidence 1: silence has a level. The
-/// measuring spelling, `Level<Samples>`, equals `Tap { Level(…); Emit(to: binding) }`.
+/// floor of the decibel conversions, −160 dB, with confidence 1: silence has a level. Every
+/// value lies between −160 dB and 770.64 dB, the level of the largest finite sample (NUM-1):
+/// an RMS whose single-precision sum of squares overflows is summed again in double precision,
+/// and a window that holds an infinity reads 770.64 dB. The measuring spelling,
+/// `Level<Samples>`, equals `Tap { Level(…); Emit(to: binding) }`.
 ///
 /// A multichannel signal is reduced by `channels`. Switched off, the transforming spelling
 /// suspends the rest of its branch; the measuring one stops measuring and the samples pass

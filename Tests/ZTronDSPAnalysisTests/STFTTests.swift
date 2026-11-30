@@ -188,6 +188,33 @@ struct STFTTests {
         #expect(failure(STFT(frame: 1_024, hop: 1_024, window: .hann.symmetric, paddedTo: 1_536)) == nil)
     }
 
+    /// A-2, B-1: a window that is usable in double precision and not in single, whose samples
+    /// overflow to ∞ or underflow to 0 when they are rounded, is refused when the pipeline is
+    /// attached, whatever the normalisation (WIN-3).
+    @Test func anUnusableWindowIsRefusedAtAttach() throws {
+        let signal = TestSignal.whiteNoise(count: 256, seed: 1)
+        let unusable: [(name: String, value: @Sendable (Double) -> Double)] = [
+            ("1e39", { _ in 1e39 }), ("3.5e38", { _ in 3.5e38 }), ("4e38 at t = 1/2", { t in t == 0.5 ? 4e38 : 1 }),
+            ("1e-50", { _ in 1e-50 }), ("1e-46", { _ in 1e-46 }),
+        ]
+        for (name, value) in unusable {
+            for normalization in [WindowNormalization.none, .amplitude] {
+                let sink = CollectingSink<ComplexSpectrum>()
+                do {
+                    try Pipeline { STFT(frame: 64, hop: 16, window: .custom(value), normalization: normalization); Emit(to: sink) }.run(on: signal, format: mono48)
+                    let values = (sink.reals + sink.imaginaries).joined()
+                    Issue.record("\(name), \(normalization): attached, and emitted \(sink.frameCount) frames, \(values.filter { !$0.isFinite }.count) values not finite, the largest finite magnitude \(values.filter { $0.isFinite }.map { abs($0) }.max() ?? 0)")
+                } catch {
+                    guard case .invalidParameter(_, "window", let reason) = error else {
+                        Issue.record("\(name), \(normalization): \(error)")
+                        continue
+                    }
+                    #expect(reason.contains("in single precision"), "\(name), \(normalization): \(reason)")
+                }
+            }
+        }
+    }
+
     // MARK: Description, order, activation (STG-1)
 
     @Test func theFluentSpellingAndTheBuilderGiveEqualDescriptions() {

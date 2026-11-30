@@ -149,6 +149,63 @@ struct ExportTests {
         await #expect(throws: DSPError.exportTooLarge(elements: 4_000_001, limit: 4_000_000)) { _ = try await long.matlabScript() }
     }
 
+    @Test func anExportTooLargeIsRefusedBeforeAnythingIsCopied() throws {
+        // 2 001 × 2 000 = 4 002 000 values: refused before the transposed copy of 16 008 000 bytes is made (A-10).
+        // A throw allocates a few hundred bytes in a test process (an error path allocates: see
+        // `countAllocations`), so `expectNoAllocations` cannot audit it; what is held is the size of
+        // what the refusal allocates, far below the copy's.
+        let big = FeedSnapshot(content: .heatmap, axis: nil, environment: nil, rowCount: 2_001, values: [Float](repeating: 0, count: 2_001 * 2_000),
+                               times: [Double](repeating: 0, count: 2_000))
+        var result: Result<MATLABScript, DSPError>?
+        if AllocationAudit.isUnderThreadSanitizer {
+            result = Result { () throws(DSPError) -> MATLABScript in try big.script() }
+        } else {
+            let counts = try countAllocations { result = Result { () throws(DSPError) -> MATLABScript in try big.script() } }
+            #expect(counts.bytes < 65_536, "the size is checked before anything is copied: \(counts)")
+            print("measured A-10: the refusal of 4 002 000 values allocated \(counts)")
+        }
+        guard case .failure(let error)? = result else {
+            Issue.record("the export was not refused")
+            return
+        }
+        #expect(error == DSPError.exportTooLarge(elements: 4_002_000, limit: 4_000_000), "\(error)")
+    }
+
+    @Test func aSnapshotWhoseValuesDoNotFillItIsATypedError() async throws {
+        // The parameter a refusal names and its reason, or nil for a snapshot that exports (§9.3).
+        func refusal(_ snapshot: FeedSnapshot) -> String? {
+            do {
+                _ = try snapshot.script()
+                return nil
+            } catch {
+                guard case .invalidParameter(_, let parameter, let reason) = error else { return "another error: \(error)" }
+                return "\(parameter): \(reason)"
+            }
+        }
+        func snapshot(_ content: FeedSnapshot.Content, rows: Int, values: [Float], times: [Double]) -> FeedSnapshot {
+            FeedSnapshot(content: content, axis: nil, environment: nil, rowCount: rows, values: values, times: times)
+        }
+        // A heat map whose one column lacks a value: the transposed copy read past the values and stopped the process.
+        #expect(refusal(snapshot(.heatmap, rows: 3, values: [1, 2], times: [0])) == "values: 2 values do not fill 1 columns of 3 rows")
+        await #expect(throws: DSPError.self) { _ = try await snapshot(.heatmap, rows: 3, values: [1, 2], times: [0]).matlabScript() }
+        // A waveform of three values for two pairs wrote minima and maxima of unequal lengths.
+        #expect(refusal(snapshot(.waveform, rows: 2, values: [-1, 1, -2], times: [0, 1])) == "values: 3 values do not fill 2 columns of 2 rows")
+        #expect(refusal(snapshot(.waveform, rows: 3, values: [-1, 1, 0, -2, 2, 0], times: [0, 1]))
+            == "rowCount: a waveform snapshot has two rows, the least and the greatest value of each column, not 3")
+        #expect(refusal(snapshot(.heatmap, rows: 2, values: [1, 2], times: [])) == "values: 2 values do not fill 0 columns of 2 rows")
+        // A negative row count is held as 0, so values are more than it holds.
+        #expect(refusal(snapshot(.heatmap, rows: -1, values: [1], times: [0])) == "values: 1 values do not fill 1 columns of 0 rows")
+        // Empty snapshots export, whatever their row count, and so does a heat map of no rows with times.
+        for empty in [snapshot(.heatmap, rows: 0, values: [], times: []), snapshot(.heatmap, rows: 5, values: [], times: []),
+                      snapshot(.waveform, rows: 0, values: [], times: []), snapshot(.waveform, rows: 2, values: [], times: []),
+                      snapshot(.heatmap, rows: 0, values: [], times: [0, 1])] {
+            #expect(refusal(empty) == nil, "\(empty.content), \(empty.rowCount) rows, \(empty.columnCount) columns")
+        }
+        // Columns of more rows than an Int can count: the product overflowed and stopped the process.
+        #expect(refusal(snapshot(.heatmap, rows: Int.max / 2 + 1, values: [], times: [0, 1, 2]))
+            == "values: 3 columns of 4611686018427387904 rows are more values than a snapshot can hold")
+    }
+
     @Test func anExportCanBeCancelled() async throws {
         let (data, _) = try golden("inversion")
         let report = try report(data)

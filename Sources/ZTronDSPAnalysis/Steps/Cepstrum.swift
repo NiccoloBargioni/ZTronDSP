@@ -83,7 +83,11 @@ enum CepstrumLayout: Hashable, Sendable {
 ///   as two more values, which `Lifter` leaves alone and `InverseCepstrum` puts back. A frame
 ///   therefore has `N + 2` values, the last two not being quefrencies.
 /// - The argument of every logarithm is raised to `floor` first, so a bin without energy is a
-///   number (NUM-1). The arithmetic is double precision.
+///   number (NUM-1). For `.real` and `.power` it is raised to the larger of `floor` and 10⁻⁷ of
+///   the frame's largest magnitude, the single-precision transform's own error floor (§6.1):
+///   below it a bin holds round-off, not signal. `.complex` keeps `floor` alone: its output is
+///   inverted (`InverseCepstrum`), and a floor that rises with the frame would bring back
+///   10⁻⁷ of the peak wherever the original lay below it. The arithmetic is double precision.
 ///
 /// It follows the complex linear-frequency spectrum of an `STFT`. Downstream the axis is
 /// quefrency. Switched off, it suspends the rest of its branch (ACT-3). An immutable value,
@@ -97,12 +101,14 @@ public struct Cepstrum: PipelineStage {
     /// Which cepstrum: the real, the power or the complex one.
     public let kind: CepstrumKind
     /// What the argument of a logarithm is raised to: `|X|` for `.real` and `.complex`,
-    /// `|X|²` for `.power`.
+    /// `|X|²` for `.power`. For `.real` and `.power`, 10⁻⁷ of the frame's largest magnitude
+    /// (10⁻¹⁴ of its largest `|X|²`) is used where that is larger.
     public let floor: Double
     /// The step's switch: off, it suspends the rest of its branch (ACT-3).
     public let activation: StageActivation
 
-    /// The cepstrum of `kind`, with the argument of every logarithm raised to `floor` first.
+    /// The cepstrum of `kind`, with the argument of every logarithm raised to `floor` first, or,
+    /// for `.real` and `.power`, to 10⁻⁷ of the frame's largest magnitude where that is larger.
     /// Nothing is checked here: `lower(_:)` requires a positive, finite floor when the plan is
     /// compiled.
     public init(_ kind: CepstrumKind = .real, floor: Double = 1e-10, isActive: some ActivationSource = .active) {
@@ -110,6 +116,11 @@ public struct Cepstrum: PipelineStage {
         self.floor = floor
         self.activation = isActive.stageActivation
     }
+
+    /// The single-precision transform's error floor, relative to the frame's largest magnitude
+    /// (§6.1, E-30; CR-019 item 11): for `.real` and `.power`, the magnitude under the logarithm
+    /// is raised to at least this share of the frame's largest.
+    static let relativeFloor = 1e-7
 
     struct Key: Hashable, Sendable {
         let kind: CepstrumKind
@@ -359,7 +370,8 @@ extension CepstralPitch where Output == Quefrency {
 }
 
 extension Pipeline where Output == Spectrum<LinearFrequency, ComplexValues> {
-    /// The cepstrum of each spectrum: see ``Cepstrum``.
+    /// The cepstrum of each spectrum: see ``Cepstrum``. For `.real` and `.power`, the floor is
+    /// raised to 10⁻⁷ of the frame's largest magnitude where that is larger.
     /// Usable on any thread; allocates the pipeline it returns.
     public func cepstrum(_ kind: CepstrumKind = .real, floor: Double = 1e-10, isActive: some ActivationSource = .active) -> Pipeline<Input, Quefrency> {
         appending(Cepstrum(kind, floor: floor, isActive: isActive))

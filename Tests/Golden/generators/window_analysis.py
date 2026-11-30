@@ -38,7 +38,7 @@ WINDOWS = (
 
 cases = []
 for name, parameters, spelling in WINDOWS:
-    for count in (64, 1024, 4096):
+    for count in (64, 100, 333, 999, 1000, 1001, 1024, 1500, 2000, 3000, 4096):
         w = signal.get_window(spelling(count), count, fftbins=True)
         total, energy = numpy.sum(w), numpy.sum(w * w)
         half, nulls, side, scalloping, fall_off = _spectral.window_figures_exact(numpy, optimize, w)

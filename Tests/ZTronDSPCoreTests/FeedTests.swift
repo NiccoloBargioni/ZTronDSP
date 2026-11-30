@@ -41,6 +41,20 @@ struct FeedTests {
         #expect(snapshot.row(0).count == 16 && snapshot.column(99).isEmpty && snapshot.minima.isEmpty)
     }
 
+    @Test func aColumnTheValuesDoNotHoldIsEmpty() {
+        // A snapshot made by hand need not fill its layout (A-15): a column that its values do not
+        // hold whole is empty, where it stopped the process.
+        let ragged = FeedSnapshot(content: .heatmap, axis: nil, environment: nil, rowCount: 3, values: [1, 2], times: [0])
+        #expect(ragged.column(0).isEmpty)
+        let short = FeedSnapshot(content: .heatmap, axis: nil, environment: nil, rowCount: 2, values: [1, 2, 3, 4, 5], times: [0, 1, 2])
+        #expect(Array(short.column(0)) == [1, 2] && Array(short.column(1)) == [3, 4] && short.column(2).isEmpty, "the last column lacks a value")
+        let wide = FeedSnapshot(content: .heatmap, axis: nil, environment: nil, rowCount: Int.max / 2 + 1, values: [1], times: [0, 1, 2])
+        #expect(wide.column(0).isEmpty && wide.column(1).isEmpty && wide.column(2).isEmpty, "a start that overflows")
+        // A snapshot that fills its layout keeps its columns.
+        let whole = FeedSnapshot(content: .heatmap, axis: nil, environment: nil, rowCount: 2, values: [1, 2, 3, 4], times: [0, 1])
+        #expect(Array(whole.column(0)) == [1, 2] && Array(whole.column(1)) == [3, 4] && whole.column(2).isEmpty && whole.column(-1).isEmpty)
+    }
+
     @Test func aReaderTakesWhatArrivedSinceItLastLooked() throws {
         let feed = HeatmapFeed(history: 8)
         try attached(feed, rows: 3)

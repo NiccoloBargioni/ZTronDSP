@@ -35,6 +35,51 @@ struct LevelTests {
         let impulse: [ScalarFrame] = try Pipeline { Level(.peak, window: 0.01, hop: 0.005) }.process(TestSignal.impulse(count: 2_400, at: 1_000, amplitude: -0.5), format: mono48)
         expectClose(impulse.map { $0.value }, [-160, -160, -160, -6.0206, -6.0206, -160, -160, -160, -160], .absolute(1e-3),
                     "the two windows that hold sample 1 000")
+        // Levels a single-precision sum of squares cannot hold (B-6): above 8.42·10¹⁷ the 480 squares
+        // of a window overflow it, and the frame is summed again in double precision (NUM-1).
+        let constants: [Float] = [1e17, 1e18, 1e19, 1e20, .greatestFiniteMagnitude]
+        var loud: [(name: String, samples: [Float])] = []
+        for value in constants { loud.append((name: "a constant \(value)", samples: TestSignal.constant(value, count: 4_800))) }
+        loud.append((name: "a sine of amplitude 2·10¹⁸", samples: TestSignal.sine(frequency: 1_000, sampleRate: 48_000, count: 4_800, amplitude: 2e18)))
+        var read: [String] = []
+        for (name, samples) in loud {
+            for kind in [LevelKind.rms, .peak] {
+                let values: [ScalarFrame] = try Pipeline { Level(kind, window: 0.01, hop: 0.01) }.process(samples, format: mono48)
+                // The definition, from the same samples: 10·log₁₀ of the mean of their squares, or 20·log₁₀ of the largest magnitude.
+                let expected = (0 ..< 10).map { frame -> Double in
+                    let window = samples[(frame * 480) ..< ((frame + 1) * 480)].map { Double($0) }
+                    switch kind {
+                    case .rms: return 10 * log10(window.reduce(0) { $0 + $1 * $1 } / 480)
+                    case .peak: return 20 * log10(window.map { abs($0) }.max() ?? 0)
+                    }
+                }
+                #expect(values.count == 10 && values.allSatisfy { $0.value.isFinite && $0.confidence == 1 }, "\(name), \(kind): \(values.map { $0.value })")
+                expectClose(values.map { $0.value }, expected, .absolute(1e-4), "\(name), \(kind)")
+                read.append("\(name) \(kind) \(values.first?.value ?? .nan) dB")
+            }
+        }
+        print("measured WP-506: \(read.joined(separator: "; "))")
+    }
+
+    @Test func aFrameHoldingInfinityReadsTheCeiling() throws {
+        // The level of the largest finite sample, 20·log₁₀(3.4028235·10³⁸) = 770.6368 dB: a value, not +∞ (NUM-1).
+        // The engine replaces a sample that is not finite where the signal enters (NUM-1), so the block is
+        // handed to the plan directly, as a step upstream would hand it on.
+        var samples = TestSignal.constant(0.5, count: 4_800)
+        samples[1_000] = .infinity
+        let block = try AudioBuffer(channels: [samples])
+        let ceiling = 20 * log10(Double(Float.greatestFiniteMagnitude))
+        for kind in [LevelKind.rms, .peak] {
+            let runner = try OfflineRunner(stages: Pipeline { Level(kind, window: 0.01, hop: 0.01) }.stages, format: mono48, blockSize: 4_800, crossovers: .shipped)
+            runner.plan.process(FrameView(samples: block.block(), index: 0, time: 0))
+            runner.finish()
+            let values = runner.scalars
+            #expect(values.count == 10 && values.allSatisfy { $0.value.isFinite && $0.confidence == 1 }, "\(kind): \(values.map { $0.value })")
+            // Sample 1 000 is in the third window, samples 960 ..< 1 440.
+            expectClose(values.map { $0.value }, (0 ..< 10).map { $0 == 2 ? ceiling : 20 * log10(0.5) }, .absolute(1e-4),
+                        "\(kind): the window that holds +∞ reads the ceiling, the others −6.02 dB")
+            print("measured WP-506: \(kind), a window holding +∞: \(values.count > 2 ? values[2].value : .nan) dB")
+        }
     }
 
     // MARK: The window and the hop are the step's own

@@ -62,6 +62,11 @@ struct InversionTests {
         #expect(empty.count == 0 && empty.signalToNoiseRatio == 0 && empty.largestError == 0)
         let silent = InversionMeasurement(InversionRoundTrip(original: [0, 0], reconstruction: [0, 0.5]))
         #expect(silent.relativeError == .infinity && silent.largestError == 0.5)
+        // A silent frame's error is held against the whole signal's peak, whatever the other frames give (INV-2, B-3).
+        let mixed = InversionMeasurement(InversionRoundTrip(original: [10, 0, 1, 0, 0, 0], reconstruction: [10, 0, 1.1, 0, 0, 5], frameLength: 2))
+        #expect(mixed.relativeError == 0.5, "the silent third frame errs by 5 against the peak 10; the second by 0.1 against 1: \(mixed.relativeError)")
+        let alone = InversionMeasurement(InversionRoundTrip(original: [1, 0, 0, 0], reconstruction: [1.1, 0, 0, 1], frameLength: 2))
+        #expect(alone.relativeError == 1, "the silent second frame errs by 1 against the peak 1: \(alone.relativeError)")
         let report = InversionReport(stage: "A", inverse: "B", conditions: [
             InversionCondition(name: "one", theorem: "", quantity: "", observed: 0, holds: true, margin: 1, predictedError: 0.25),
             InversionCondition(name: "two", theorem: "", quantity: "", observed: 0, holds: false, margin: -1, isNecessary: false, predictedError: 0.5),
@@ -233,6 +238,7 @@ struct InversionTests {
         let measured = try #require(raised.measuredError)
         #expect(!raised.conditions[1].holds && raised.predictedError > 1e-3 && measured.relativeError <= raised.predictedError,
                 "predicted \(raised.predictedError), measured \(measured.relativeError)")
+        print("measured INV-2: Cepstrum(.complex, floor: 0.5) on the speech fixture, frames of 1 024: predicted \(raised.predictedError), measured \(measured.relativeError)")
     }
 
     // MARK: Cepstral coefficients (WP-539)

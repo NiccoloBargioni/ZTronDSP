@@ -6,9 +6,11 @@ import Darwin
 ///
 /// Each frame handed to `add` is multiplied by the synthesis window and summed into the
 /// output at the next hop. The squares of the window are summed alongside, and each finished
-/// sample is divided by that sum, so the result is exact wherever the sum is not zero, at the
-/// start of the stream as in its steady state. Where the sum is at or below the floor the output
-/// is zero (NUM-1).
+/// sample is divided by that sum, so an exact frame gives an exact output, at the start of the
+/// stream as in its steady state. An error a frame carries is multiplied by w / Σw²: by about 1
+/// in the steady state, and by 1/w where one frame covers a sample, at the start of a causal
+/// stream, until Σw² falls to the floor and the output is 0. Where the sum is at or below the
+/// floor the output is zero (NUM-1).
 ///
 /// Threading: create and release on the control context; creating one allocates its buffers.
 /// `add` and `reset` do not allocate and belong to one thread at a time (the analysis thread).

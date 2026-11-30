@@ -14,3 +14,4 @@ ZTronDSPAnalysisTests/AnalysisCalibrationTests
 ZTronDSPAnalysisTests/FullAnalysisAuditTests
 ZTronDSPCoreTests/ToolkitBenchmarkTests
 ZTronDSPDesignTests/DesignBenchmarkTests
+ZTronDSPAnalysisTests/SpectralBenchmarkTests

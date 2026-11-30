@@ -2,18 +2,20 @@ import Foundation
 import os
 import ZTronDSPCore
 
-/// The window diagnostics of an attachment (WIN-5): for a window written `.logged()` the
-/// analysis is run once when its framing step is made, on the control context, and written to
-/// `os.Logger`, category `window`, one line per property. Otherwise nothing is logged.
+/// The window diagnostics of an attachment (WIN-5): the analysis runs once per attachment for
+/// every step of the analysis target that takes a window written `.logged()`, when the step's
+/// node is made, on the control context, and is written to `os.Logger`, category `window`, one
+/// line per property. Otherwise nothing is logged.
 enum WindowDiagnostics {
     private static let logger = Logger(subsystem: "com.zombietron.ztrondsp", category: "window")
 
     /// Where a test hears what is logged on its task. `nil` outside a test.
     @TaskLocal static var recorder: (@Sendable ([String]) -> Void)?
 
-    /// Analyses `window` on the frame and hop of the step that holds it and logs the report.
-    /// Control context: it allocates, and it is never called from the analysis thread.
-    static func logAttachment(of window: Window, frame: Int, hop: Int) {
+    /// Analyses `window` on the frame and hop of the step that holds it and logs the report;
+    /// without a hop, the report has no overlap-add lines. Control context: it allocates, and
+    /// it is never called from the analysis thread.
+    static func logAttachment(of window: Window, frame: Int, hop: Int?) {
         // The window was sampled when its step was lowered, so the analysis exists; a window
         // that cannot be analysed has nothing to log.
         guard let analysis = try? WindowAnalysis(window, frame: frame, hop: hop, tail: nil, checkpoint: nil) else { return }

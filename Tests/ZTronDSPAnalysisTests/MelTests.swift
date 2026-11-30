@@ -19,10 +19,24 @@ struct MelTests {
         expectClose(DSP.mel(fromHertz: hertz, formula: .slaney), try golden.real("slaney"), .relative(1e-12))
         expectClose(DSP.mel(fromHertz: hertz, formula: .htk), try golden.real("htk"), .relative(1e-12))
         #expect(DSP.mel(fromHertz: 1_000, formula: .slaney) == 15, "1 000 Hz is 15 mel (Slaney)")
-        for frequency in stride(from: 0.0, through: 24_000, by: 37.3) {
-            expectClose(DSP.hertz(fromMel: DSP.mel(fromHertz: frequency, formula: .slaney), formula: .slaney), frequency, .relative(1e-9))
-            expectClose(DSP.hertz(fromMel: DSP.mel(fromHertz: frequency, formula: .htk), formula: .htk), frequency, .absolute(1e-9 * max(frequency, 1)))
+        // A round trip returns a frequency from 10⁻⁹ Hz to 96 kHz, the Nyquist frequency at 192 kHz, within 10⁻⁹ of
+        // itself, relative, for both formulas (A-5); 0 Hz returns exactly 0.
+        #expect(DSP.hertz(fromMel: DSP.mel(fromHertz: 0, formula: .slaney), formula: .slaney) == 0, "0 Hz, Slaney")
+        #expect(DSP.hertz(fromMel: DSP.mel(fromHertz: 0, formula: .htk), formula: .htk) == 0, "0 Hz, HTK")
+        let frequencies = [1e-9, 1e-6, 1e-3, 1] + Array(stride(from: 37.3, through: 96_000, by: 37.3)) + [96_000]
+        var worstSlaney = (error: 0.0, frequency: 0.0), worstHTK = (error: 0.0, frequency: 0.0)
+        var lowest: [String] = []
+        for frequency in frequencies {
+            let slaney = DSP.hertz(fromMel: DSP.mel(fromHertz: frequency, formula: .slaney), formula: .slaney)
+            let htk = DSP.hertz(fromMel: DSP.mel(fromHertz: frequency, formula: .htk), formula: .htk)
+            expectClose(slaney, frequency, .relative(1e-9), "Slaney at \(frequency) Hz")
+            expectClose(htk, frequency, .relative(1e-9), "HTK at \(frequency) Hz")
+            let slaneyError = abs(slaney - frequency) / frequency, htkError = abs(htk - frequency) / frequency
+            if slaneyError > worstSlaney.error { worstSlaney = (slaneyError, frequency) }
+            if htkError > worstHTK.error { worstHTK = (htkError, frequency) }
+            if frequency < 1 { lowest.append("\(frequency) Hz: Slaney \(slaneyError), HTK \(htkError)") }
         }
+        print("measured A-5: round trips over \(frequencies.count) frequencies from 1e-09 Hz to 96 000 Hz: Slaney at worst \(worstSlaney.error) at \(worstSlaney.frequency) Hz, HTK at worst \(worstHTK.error) at \(worstHTK.frequency) Hz; \(lowest.joined(separator: "; "))")
     }
 
     // MARK: The filter bank (WP-508)

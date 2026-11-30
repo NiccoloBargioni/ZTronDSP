@@ -262,7 +262,7 @@ extension WindowAnalysis {
         var lowest = Limit.highestDerivative
         var jumps: [Discontinuity] = []
         for order in 0 ... Limit.highestDerivative {
-            let found = WindowAnalysis.jumps(ofDerivative: order, on: grids, peak: peak)
+            let found = try WindowAnalysis.jumps(ofDerivative: order, on: grids, peak: peak, window: window, frame: frame)
             if order == 0 { jumps = found }
             if !found.isEmpty {
                 lowest = order
@@ -424,23 +424,32 @@ extension WindowAnalysis {
             // A symmetric window has its last sample on the end of the frame: its grids share
             // their end points. A periodic one has it one step before.
             let intervals = window.isSymmetric ? (coarsest - 1) * factor : coarsest * factor
-            let count: Int
-            if window.isHalf {
-                count = 2 * (window.isSymmetric ? intervals + 1 : intervals) - 1
-            } else {
-                count = window.isSymmetric ? intervals + 1 : intervals
-            }
-            let values = try window.doubleSamples(count: count)
-            let closed = window.isSymmetric || window.isHalf
-            result.append(Grid(values: values, step: 1 / Double(closed ? Swift.max(values.count - 1, 1) : values.count), isClosed: closed))
+            result.append(try WindowAnalysis.grid(of: window, intervals: intervals))
         }
         return result
     }
 
+    /// The window on a grid of `intervals` steps across the frame, as each of the three of
+    /// `grids(of:frame:)` is made; with `frame` intervals, or `frame − 1` for the symmetric
+    /// form, the frame's own samples.
+    static func grid(of window: Window, intervals: Int) throws(DSPError) -> Grid {
+        let count: Int
+        if window.isHalf {
+            count = 2 * (window.isSymmetric ? intervals + 1 : intervals) - 1
+        } else {
+            count = window.isSymmetric ? intervals + 1 : intervals
+        }
+        let values = try window.doubleSamples(count: count)
+        let closed = window.isSymmetric || window.isHalf
+        return Grid(values: values, step: 1 / Double(closed ? Swift.max(values.count - 1, 1) : values.count), isClosed: closed)
+    }
+
     /// The jumps of the `order`-th derivative: places where its change across a few grid
     /// steps does not shrink as the grid is refined. A continuous derivative changes by an
-    /// amount proportional to the step; across a jump it changes by the jump.
-    static func jumps(ofDerivative order: Int, on grids: [Grid], peak: Double) -> [Discontinuity] {
+    /// amount proportional to the step; across a jump it changes by the jump. A jump of the
+    /// window itself is placed between the two samples of the frame it separates; one of a
+    /// higher order keeps the finest grid's precision, 2⁻¹² of the frame.
+    static func jumps(ofDerivative order: Int, on grids: [Grid], peak: Double, window: Window, frame: Int) throws(DSPError) -> [Discontinuity] {
         // The change of the derivative of order `order` across `2·order + 3` steps, centred
         // on each grid point, on each grid.
         let changes = grids.map { change(ofDerivative: order, on: $0) }
@@ -451,6 +460,9 @@ extension WindowAnalysis {
         let reach = 2 * order + 3
 
         var found: [Discontinuity] = []
+        // The frame's own samples, made once, for the first jump of the window itself found
+        // on a frame longer than the finest grid.
+        var own: Grid?
         var index = 0
         while index < fine.values.count {
             let size = abs(fine.values[index])
@@ -463,7 +475,20 @@ extension WindowAnalysis {
             let onMiddle = middle.nearest(to: position), onCoarse = coarse.nearest(to: position)
             if size >= Limit.persistence * onMiddle, onMiddle >= Limit.persistence * onCoarse {
                 // A jump of the window itself is placed between the two samples it separates.
-                let place = order == 0 ? WindowAnalysis.steepestStep(of: finest, around: position, reach: reach) : position
+                var place = order == 0 ? WindowAnalysis.steepestStep(of: finest, around: position, reach: reach) : position
+                if order == 0, frame > Limit.finestGrid {
+                    // Above 2¹² samples a step of the finest grid spans several samples: the
+                    // middle it gives is within half that step of the jump, so the two samples
+                    // the jump separates are within one such step, plus two, of it.
+                    let samples: Grid
+                    if let made = own {
+                        samples = made
+                    } else {
+                        samples = try WindowAnalysis.grid(of: window, intervals: window.isSymmetric ? frame - 1 : frame)
+                        own = samples
+                    }
+                    place = WindowAnalysis.steepestStep(of: samples, around: place, reach: frame / Limit.finestGrid + 2)
+                }
                 found.append(Discontinuity(position: Swift.min(Swift.max(place, 0), 1), size: size))
                 index = high + 1
             } else {
@@ -605,9 +630,9 @@ extension WindowAnalysis {
             halfPowerWidth = 2 * (Double(below - 1) + fraction) * binStep
         }
 
-        // The first null: the first local minimum. Through a null the transform itself passes
-        // through zero in a straight line, so the null is where the line between two of its
-        // points comes nearest to zero.
+        // The first null: near the grid's first local minimum, the first local minimum of the
+        // window's own transform. Where the transform has a zero, that is the zero; where it
+        // has none, its least value there.
         var null: Int?
         var index = 1
         while index < last {
@@ -619,15 +644,8 @@ extension WindowAnalysis {
         }
         var nullToNullWidth: Double?
         if let null {
-            var best = (position: Double(null), residual: Double.infinity)
-            for start in [null - 1, null] {
-                let dr = real[start + 1] - real[start], di = imaginary[start + 1] - imaginary[start]
-                let length = dr * dr + di * di
-                let fraction = length > 0 ? Swift.min(Swift.max(-(real[start] * dr + imaginary[start] * di) / length, 0), 1) : 0
-                let re = real[start] + fraction * dr, im = imaginary[start] + fraction * di
-                if re * re + im * im < best.residual { best = (Double(start) + fraction, re * re + im * im) }
-            }
-            nullToNullWidth = 2 * best.position * binStep
+            let frequency = try WindowAnalysis.firstNull(of: samples, nearPoint: null, step: binStep, checkpoint: checkpoint)
+            nullToNullWidth = 2 * frequency
         }
 
         // The side lobes: the local maxima beyond the first null, each refined by a parabola
@@ -676,5 +694,80 @@ extension WindowAnalysis {
         // What is kept for a plot: up to the Nyquist bin of the frame.
         return SpectralFigures(decibels: decibels, binStep: binStep, halfPowerWidth: halfPowerWidth, nullToNullWidth: nullToNullWidth,
                                peakSideLobe: peakSideLobe, fallOff: fallOff, scallopingLoss: scallopingLoss)
+    }
+
+    /// The first null of the window's transform, in bins, near point `index` of the padded
+    /// grid, the grid's first local minimum, whose step is `step` bins. The grid's power can
+    /// keep falling past the first zero, so that point lies up to two steps beyond it: the
+    /// transform itself is scanned at 64 points a step, from two steps before the point to one
+    /// after, and the scan's first local minimum is refined by golden section to 10⁻⁹ bin. The
+    /// answer is the evaluated frequency of least power, so an exact zero on a point of the scan
+    /// is returned exactly.
+    static func firstNull(of samples: [Double], nearPoint index: Int, step: Double, checkpoint: BackgroundWork.Checkpoint?) throws(DSPError) -> Double {
+        let first = Swift.max(index - 2, 0)
+        let low = Double(first) * step, fine = step / 64
+        let points = 64 * (index + 1 - first)
+        // Each frequency from its own index, never by accumulating.
+        var powers = [Double](repeating: 0, count: points + 1)
+        for point in 0 ... points { powers[point] = WindowAnalysis.power(of: samples, at: low + Double(point) * fine) }
+        try checkpoint?.check()
+
+        // The scan's first local minimum, or else its least point, which is the answer at an end.
+        var least = 0
+        for point in 1 ... points where powers[point] < powers[least] { least = point }
+        let chosen = (1 ..< points).first { powers[$0] < powers[$0 - 1] && powers[$0] <= powers[$0 + 1] } ?? least
+        var best = (frequency: low + Double(chosen) * fine, power: powers[chosen])
+        if chosen > 0, chosen < points {
+            // Golden section on the scan's step either side of it.
+            let ratio = (3 - 5.0.squareRoot()) / 2
+            var lower = low + Double(chosen - 1) * fine, upper = low + Double(chosen + 1) * fine
+            var left = lower + ratio * (upper - lower), right = upper - ratio * (upper - lower)
+            var atLeft = WindowAnalysis.power(of: samples, at: left), atRight = WindowAnalysis.power(of: samples, at: right)
+            if atLeft < best.power { best = (left, atLeft) }
+            if atRight < best.power { best = (right, atRight) }
+            while upper - lower > 1e-9 {
+                if atLeft <= atRight {
+                    upper = right
+                    right = left
+                    atRight = atLeft
+                    left = lower + ratio * (upper - lower)
+                    atLeft = WindowAnalysis.power(of: samples, at: left)
+                    if atLeft < best.power { best = (left, atLeft) }
+                } else {
+                    lower = left
+                    left = right
+                    atLeft = atRight
+                    right = upper - ratio * (upper - lower)
+                    atRight = WindowAnalysis.power(of: samples, at: right)
+                    if atRight < best.power { best = (right, atRight) }
+                }
+            }
+        }
+        try checkpoint?.check()
+        return best.frequency
+    }
+
+    /// |Σₙ w[n]·e^(−j2πfn/N)|², the power of the window's transform at `f` bins, in double
+    /// precision. The phasor is turned sample by sample and set afresh from cos and sin every
+    /// 256 samples, so its error stays near 256 ulp.
+    static func power(of samples: [Double], at frequency: Double) -> Double {
+        let count = samples.count
+        let turn = -2 * Double.pi / Double(count)
+        let stepReal = cos(turn * frequency), stepImaginary = sin(turn * frequency)
+        var real = 0.0, imaginary = 0.0
+        var start = 0
+        while start < count {
+            // The phasor at `start`, from its phase reduced to one turn.
+            let phase = turn * (frequency * Double(start)).truncatingRemainder(dividingBy: Double(count))
+            var re = cos(phase), im = sin(phase)
+            let end = Swift.min(start + 256, count)
+            for sample in start ..< end {
+                real += samples[sample] * re
+                imaginary += samples[sample] * im
+                (re, im) = (re * stepReal - im * stepImaginary, re * stepImaginary + im * stepReal)
+            }
+            start = end
+        }
+        return real * real + imaginary * imaginary
     }
 }

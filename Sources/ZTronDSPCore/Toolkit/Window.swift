@@ -52,12 +52,16 @@ public struct Window: Hashable, Sendable, CustomStringConvertible {
         }
 
         static func == (lhs: CustomShape, rhs: CustomShape) -> Bool {
-            // NaN probes compare by bit pattern, so a window equals itself whatever it returns.
-            lhs.probes.map(\.bitPattern) == rhs.probes.map(\.bitPattern)
+            // Probe values compare as numbers, and every NaN equals every other, so a window equals
+            // itself whatever it returns; +0 and −0 are one value (WIN-2: closures that agree).
+            lhs.probes.elementsEqual(rhs.probes) { $0 == $1 || ($0.isNaN && $1.isNaN) }
         }
 
         func hash(into hasher: inout Hasher) {
-            hasher.combine(probes.map(\.bitPattern))
+            // As `==` compares: −0 hashes as +0, and every NaN as one value.
+            for probe in probes {
+                hasher.combine(probe.isNaN ? UInt64(0x7FF8_0000_0000_0000) : (probe == 0 ? 0 : probe.bitPattern))
+            }
         }
     }
 
@@ -133,8 +137,12 @@ public struct Window: Hashable, Sendable, CustomStringConvertible {
     /// gives them.
     public var half: Window { Window(shape: shape, isSymmetric: isSymmetric, isHalf: true, isLogged: isLogged) }
 
-    /// The window with its analysis logged once per attachment (WIN-5). Otherwise nothing is
-    /// logged.
+    /// The window with its analysis logged once per attachment (WIN-5), when the node of a step
+    /// that takes it is made: `STFT`, `InverseSTFT`, `ConstantQ`, `ConstantQScale` and
+    /// `Tempogram`. The `inverse` of an `STFT` does not log it again: the analysis it undoes
+    /// reports it. A filter design does not log it: the analysis is in the Analysis target,
+    /// above the Design target that samples the window. Otherwise nothing is logged. Usable on
+    /// any thread; it does not allocate.
     public func logged() -> Window { Window(shape: shape, isSymmetric: isSymmetric, isHalf: isHalf, isLogged: true) }
 
     /// True for a window vDSP generates.
@@ -167,51 +175,78 @@ public struct Window: Hashable, Sendable, CustomStringConvertible {
     // MARK: Sampling
 
     /// The window sampled once, in single precision: `count` values, or `(count + 1) / 2` for
-    /// a half window.
+    /// a half window. These are the samples the steps apply.
     ///
-    /// - Throws: `invalidParameter` for a count below 1, a parameter that is not finite, a
-    ///   sample that is not finite, and a window that is zero everywhere (WIN-3).
-    public func samples(count: Int) throws(DSPError) -> [Float] {
-        if isGeneratedByVDSP {
-            let values = try generated(count) { (target: UnsafeMutablePointer<Float>, length: Int, flags: Int32) in
-                switch shape {
-                case .hann(let scaling): vDSP_hann_window(target, vDSP_Length(length), flags | Int32(scaling == .normalized ? vDSP_HANN_NORM : vDSP_HANN_DENORM))
-                case .hamming: vDSP_hamm_window(target, vDSP_Length(length), flags)
-                default: vDSP_blkman_window(target, vDSP_Length(length), flags)
-                }
-            }
-            return try Window.checked(values)
-        }
-        return try doubleSamples(count: count).map { Float($0) }
-    }
+    /// A window is refused unless its samples are finite and not all zero in both precisions
+    /// (WIN-3): in the single-precision samples the steps apply, and in the double-precision ones
+    /// the analyses, the normalisations and the designs read. So this and `doubleSamples(count:)`
+    /// give one verdict for one window.
+    ///
+    /// A window of one sample is the window's value at t = 0, in the periodic form and in every
+    /// form of the package's own shapes: Hann 0 (refused), Blackman 0 in single precision
+    /// (refused), Hamming 0.08, rectangular 1, Kaiser 1 / I₀(β), Gaussian exp(−1 / (8σ²)),
+    /// Blackman–Harris 6.0·10⁻⁵, flat top −4.21·10⁻⁴. The symmetric form of a window vDSP
+    /// generates is `[1]` at one sample. (SciPy's `get_window` returns `[1]` for every window of
+    /// one sample.)
+    ///
+    /// Usable on any thread; it allocates the samples it returns.
+    ///
+    /// - Throws: `invalidParameter` for a count below 1, a parameter that is not finite, and a
+    ///   window with a sample that is not finite, or zero everywhere, in either precision (WIN-3).
+    public func samples(count: Int) throws(DSPError) -> [Float] { try sampled(count).single }
 
-    /// The window sampled once, in double precision.
-    public func doubleSamples(count: Int) throws(DSPError) -> [Double] {
-        if isGeneratedByVDSP {
-            let values = try generated(count) { (target: UnsafeMutablePointer<Double>, length: Int, flags: Int32) in
+    /// The window sampled once, in double precision: the values `samples(count:)` rounds, or
+    /// for the vDSP set the double-precision vDSP call. The same rule gives the same verdict:
+    /// refused unless the samples are finite and not all zero in both precisions (WIN-3). A
+    /// window of one sample is as `samples(count:)` says; vDSP's Blackman of one sample is 2⁻⁵⁴
+    /// here, refused all the same, since it is 0 in single precision.
+    ///
+    /// Usable on any thread; it allocates the samples it returns.
+    ///
+    /// - Throws: as `samples(count:)`.
+    public func doubleSamples(count: Int) throws(DSPError) -> [Double] { try sampled(count).double }
+
+    /// The window sampled once in both precisions: the single-precision samples are what the
+    /// steps apply, the double-precision ones what the analyses and the normalisations read.
+    /// WIN-3 holds for both, so the two entries give one verdict for one window.
+    private func sampled(_ count: Int) throws(DSPError) -> (single: [Float], double: [Double]) {
+        guard count >= 1 else { throw Window.refused("a window has at least one sample, not \(count)") }
+        let single: [Float], double: [Double]
+        if let evaluate = try function() {
+            // t = n / N for the periodic form, n / (N − 1) for the symmetric one.
+            let span = Double(isSymmetric ? max(count - 1, 1) : count)
+            let length = isHalf ? (count + 1) / 2 : count
+            var values = [Double](repeating: 0, count: length)
+            for index in 0 ..< length { values[index] = evaluate(Double(index) / span) }
+            double = values
+            single = values.map { Float($0) }
+        } else {
+            double = generated(count) { (target: UnsafeMutablePointer<Double>, length: Int, flags: Int32) in
                 switch shape {
                 case .hann(let scaling): vDSP_hann_windowD(target, vDSP_Length(length), flags | Int32(scaling == .normalized ? vDSP_HANN_NORM : vDSP_HANN_DENORM))
                 case .hamming: vDSP_hamm_windowD(target, vDSP_Length(length), flags)
                 default: vDSP_blkman_windowD(target, vDSP_Length(length), flags)
                 }
             }
-            return try Window.checked(values)
+            single = generated(count) { (target: UnsafeMutablePointer<Float>, length: Int, flags: Int32) in
+                switch shape {
+                case .hann(let scaling): vDSP_hann_window(target, vDSP_Length(length), flags | Int32(scaling == .normalized ? vDSP_HANN_NORM : vDSP_HANN_DENORM))
+                case .hamming: vDSP_hamm_window(target, vDSP_Length(length), flags)
+                default: vDSP_blkman_window(target, vDSP_Length(length), flags)
+                }
+            }
         }
-        guard count >= 1 else { throw Window.refused("a window has at least one sample, not \(count)") }
-        let evaluate = try function()
-        // t = n / N for the periodic form, n / (N − 1) for the symmetric one.
-        let span = Double(isSymmetric ? max(count - 1, 1) : count)
-        let length = isHalf ? (count + 1) / 2 : count
-        var values = [Double](repeating: 0, count: length)
-        for index in 0 ..< length { values[index] = evaluate(Double(index) / span) }
-        return try Window.checked(values)
+        // A sample that is not finite in double precision is not finite in single either, so the
+        // more basic precision is checked, and named, first.
+        try Window.check(double, precision: "double")
+        try Window.check(single, precision: "single")
+        return (single, double)
     }
 
-    /// A vDSP window of `count` samples in the form asked for.
+    /// A vDSP window of `count` samples, at least one, in the form asked for.
     private func generated<Value: BinaryFloatingPoint>(
         _ count: Int, _ generate: (UnsafeMutablePointer<Value>, Int, Int32) -> Void
-    ) throws(DSPError) -> [Value] {
-        guard count >= 1 else { throw Window.refused("a window has at least one sample, not \(count)") }
+    ) -> [Value] {
         let flags = Int32(isHalf ? vDSP_HALF_WINDOW : 0)
         let kept = isHalf ? (count + 1) / 2 : count
         guard isSymmetric else {
@@ -227,8 +262,9 @@ public struct Window: Hashable, Sendable, CustomStringConvertible {
         return Array(values.prefix(kept))
     }
 
-    /// The window as a function of `t` in `0 … 1`, for the shapes the package computes.
-    private func function() throws(DSPError) -> (Double) -> Double {
+    /// The window as a function of `t` in `0 … 1` for the shapes the package computes, and
+    /// `nil` for the shapes vDSP generates.
+    private func function() throws(DSPError) -> ((Double) -> Double)? {
         switch shape {
         case .rectangular:
             return { _ in 1 }
@@ -255,7 +291,7 @@ public struct Window: Hashable, Sendable, CustomStringConvertible {
         case .custom(let custom):
             return custom.value
         case .hann, .hamming, .blackman:
-            throw Window.refused("\(self) is generated by vDSP")
+            return nil
         }
     }
 
@@ -278,12 +314,12 @@ public struct Window: Hashable, Sendable, CustomStringConvertible {
         .invalidParameter(stage: .none, parameter: "window", reason: reason)
     }
 
-    /// WIN-3: a sample that is not finite, or a window that is zero everywhere, is an error.
-    private static func checked<Value: BinaryFloatingPoint>(_ values: [Value]) throws(DSPError) -> [Value] {
+    /// WIN-3: a sample that is not finite, or a window that is zero everywhere, is an error, in
+    /// either precision.
+    private static func check<Value: BinaryFloatingPoint>(_ values: [Value], precision: String) throws(DSPError) {
         if let index = values.firstIndex(where: { !$0.isFinite }) {
-            throw refused("sample \(index) of the window is \(values[index]), which is not a finite number")
+            throw refused("sample \(index) of the window is \(values[index]) in \(precision) precision, which is not a finite number")
         }
-        guard values.contains(where: { $0 != 0 }) else { throw refused("the window is zero everywhere") }
-        return values
+        guard values.contains(where: { $0 != 0 }) else { throw refused("the window is zero everywhere in \(precision) precision") }
     }
 }

@@ -43,10 +43,13 @@ public struct FeedSnapshot: Sendable, Hashable {
     /// Columns in the snapshot.
     public var columnCount: Int { times.count }
 
-    /// The values of one column. Empty for a column that does not exist.
+    /// The values of one column. Empty for a column that does not exist, or a column that
+    /// `values` does not hold whole.
     public func column(_ index: Int) -> ArraySlice<Float> {
         guard index >= 0, index < columnCount, rowCount > 0 else { return [] }
-        return values[(index * rowCount) ..< ((index + 1) * rowCount)]
+        let (start, overflow) = index.multipliedReportingOverflow(by: rowCount)
+        guard !overflow, start <= values.count - rowCount else { return [] }
+        return values[start ..< start + rowCount]
     }
 
     /// The values of one row across all columns, oldest first. Empty for a row that does not exist.

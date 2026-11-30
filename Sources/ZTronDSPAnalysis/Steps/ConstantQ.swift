@@ -145,7 +145,10 @@ public struct ConstantQ: PipelineStage {
             scope: .spectral(frameSize: geometry.atomLength(ofBin: 0), hopSize: hop, axis: geometry.axis),
             latency: Double(latency) / geometry.sampleRate
         ) { () throws(DSPError) -> any AnalysisNode in
-            try strategy.makeNode(
+            // The longest atom carries the window's shape; atoms of other lengths overlap in no
+            // constant way, so the report has no overlap-add lines (WIN-5).
+            if window.isLogged { WindowDiagnostics.logAttachment(of: window, frame: geometry.atomLength(ofBin: 0), hop: nil) }
+            return try strategy.makeNode(
                 of: geometry, hop: hop, window: window, sparsity: sparsity, channel: channel, channelCount: channelCount,
                 maximumBlockFrames: blockFrames)
         }

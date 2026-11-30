@@ -101,7 +101,7 @@
     }
    ],
    "source": "Tests/Golden/generators/cepstrum.py",
-   "sourceSha256": "4f7d9257ba5747a5c59bcc7807e3a05b7cda169b6a27ee691f80b92f2e05df06"
+   "sourceSha256": "b8852dca0bb4f170f12449550177a1723a59c28f94308900041e4eb34be09b1f"
   },
   {
    "generator": "colormaps",
@@ -1014,22 +1014,22 @@
    "outputs": [
     {
      "path": "Tests/ZTronDSPAnalysisTests/Golden/window_analysis.json",
-     "sha256": "3aa863993d3ca614b2d142f17abb24302198c98162e3eb07590984a02401d9e1"
+     "sha256": "5bc662c258ab38460d9949e541c9829ddb112901dcf772b59843ca7671ce4946"
     }
    ],
    "source": "Tests/Golden/generators/window_analysis.py",
-   "sourceSha256": "5924ad3ef1506e96ee49531c4081a705e43ce37d6e450db7c6bd9dcbac1f9b96"
+   "sourceSha256": "ccbd5d7fd1eb1b6d817a7dc29358585d3f7900c8ad1a61f65381f013990b206f"
   },
   {
    "generator": "windows",
    "outputs": [
     {
      "path": "Tests/ZTronDSPCoreTests/Golden/windows.json",
-     "sha256": "840588d05ac3adb2bcde02440749126b91d4768fc05d64f79391c5272f5db81d"
+     "sha256": "6bdeb7f37fcc6d993a048e01cf350e0211eb56d253a7825d56ee3df8cf27554e"
     }
    ],
    "source": "Tests/Golden/generators/windows.py",
-   "sourceSha256": "a14efd4dd21ef523a3d372b42d50939733a49fa4e8884c6ff8ee914d24137278"
+   "sourceSha256": "abc2dfab397106527d4cb99f449fc0041da338a305f7c3f7b1ead28142e24645"
   }
  ],
  "pending": [],

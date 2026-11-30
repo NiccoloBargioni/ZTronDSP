@@ -182,6 +182,9 @@ public struct Tempogram: PipelineStage {
         let taper: [Float]
         let range: ClosedRange<Double>
         let alignment: FrameAlignment
+        /// A logged window writes its analysis when the node is made (WIN-5), so asking for
+        /// the log on a running pipeline makes a new node.
+        let logs: Bool
     }
 
     /// Checks the values (a window of 2 to 65 536 values, a range above 0 that is not empty),
@@ -201,14 +204,17 @@ public struct Tempogram: PipelineStage {
         guard !rows.isEmpty, rows.allSatisfy(\.isFinite) else {
             throw context.invalid("range", "\(type(of: method)) gives no row between \(range.lowerBound) and \(range.upperBound) beats per minute")
         }
-        let alignment = alignment, range = range
+        let alignment = alignment, range = range, taper = taper
         let ahead = Tempogram.lookAhead(window: window, alignment: alignment)
         context.emit(.analysis(AnalysisStep(
-            name: "Tempogram", key: Key(method: methodBox, window: window, taper: samples, range: range, alignment: alignment),
+            name: "Tempogram", key: Key(method: methodBox, window: window, taper: samples, range: range, alignment: alignment, logs: taper.isLogged),
             output: .real(count: rows.count), scope: .spectral(frameSize: window, hopSize: 1, axis: .tempo(beatsPerMinute: rows)),
             latency: Double(ahead) / rate
         ) { () throws(DSPError) -> any AnalysisNode in
-            try TempogramNode(
+            // One window of the novelty curve, slid one value at a time: overlap-add lines would
+            // say nothing, so the report has none (WIN-5).
+            if taper.isLogged { WindowDiagnostics.logAttachment(of: taper, frame: window, hop: nil) }
+            return try TempogramNode(
                 window: window, taper: samples, alignment: alignment,
                 transform: method.makeTransform(window: window, featureRate: rate, range: range))
         }))

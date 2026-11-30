@@ -22,7 +22,7 @@ struct WindowAnalysisTests {
     }
 
     static let cases = ["rectangular", "hann", "hamming", "blackman", "blackmanHarris", "flatTop", "kaiser-beta8.6", "gaussian-sigma0.15"]
-        .flatMap { name in [64, 1_024, 4_096].map { "\(name)-\($0)" } }
+        .flatMap { name in [64, 100, 333, 999, 1_000, 1_001, 1_024, 1_500, 2_000, 3_000, 4_096].map { "\(name)-\($0)" } }
 
     // MARK: Gains and spectral figures against the reference (WP-501d, WP-501f)
 
@@ -45,7 +45,9 @@ struct WindowAnalysisTests {
         let spectrum = try golden.real("spectrum")
         expectClose(analysis.mainLobeWidthAtHalfPower, spectrum[0], .absolute(0.05), "main lobe at −3 dB, bins")
         if try golden.integer("hasNull") == 1 {
-            expectClose(try #require(analysis.mainLobeWidthNullToNull), spectrum[1], .absolute(0.05), "main lobe null to null, bins")
+            let width = try #require(analysis.mainLobeWidthNullToNull)
+            print("measured WP-501f null to null: \(name): \(width) bins against \(spectrum[1]), off by \(abs(width - spectrum[1]))")
+            expectClose(width, spectrum[1], .absolute(0.05), "main lobe null to null, bins")
         }
         if try golden.integer("hasSideLobe") == 1 {
             expectClose(try #require(analysis.peakSideLobe), spectrum[2], .absolute(0.1), "peak side lobe, dB")
@@ -60,8 +62,32 @@ struct WindowAnalysisTests {
         let overlap = try golden.real("overlap")
         #expect(analysis.isNonZeroOverlapAdd == (overlap[0] == 1) && analysis.isConstantOverlapAdd == (overlap[1] == 1), "a quarter-frame hop: scipy.signal.check_NOLA, check_COLA")
         #expect(half.isNonZeroOverlapAdd == (overlap[2] == 1) && half.isConstantOverlapAdd == (overlap[3] == 1), "a half-frame hop")
-        #expect(analysis.spectrum.count == 8 * count + 1 && analysis.spectrumBinStep == 1.0 / 16 && analysis.spectrum[0] == 0)
+        // The transform is zero-padded to the next fast length of sixteen times the frame.
+        let length = DSP.nextFastLength(16 * count)
+        #expect(analysis.spectrum.count == length / 2 + 1 && analysis.spectrumBinStep == Double(count) / Double(length) && analysis.spectrum[0] == 0)
         #expect(analysis.frame == count && analysis.hop == count / 4 && analysis.samples.count == count)
+    }
+
+    @Test func theFirstNullIsWhereTheTransformItselfIsZero() async throws {
+        // The periodic Blackman's transform is 0.42·D(f) − 0.25·(D(f − 1) + D(f + 1)) + 0.04·(D(f − 2) + D(f + 2)),
+        // D being the transform of N ones, which is 0 at every integer f ≢ 0 (mod N): its first zero is 3 bins at
+        // every N, and Hann's is 2. At 98, 162, 206 and 330 the padded grid's first local minimum lies two steps
+        // past the first zero; at 100, 999, 1 000 and 1 001 a chord between grid points lands between that zero
+        // and the second, near 3.055 bins.
+        for frame in [98, 100, 162, 206, 330, 999, 1_000, 1_001] {
+            let analysis = try await Window.blackman.analysis(frame: frame)
+            let width = try #require(analysis.mainLobeWidthNullToNull)
+            print("measured WP-501f first null: Blackman, frame \(frame): \(width) bins between the nulls")
+            #expect(abs(width - 6) <= 1e-6, "Blackman, frame \(frame): \(width) bins")
+        }
+        for frame in [64, 100, 1_000] {
+            let analysis = try await Window.hann.analysis(frame: frame)
+            let width = try #require(analysis.mainLobeWidthNullToNull)
+            print("measured WP-501f first null: Hann, frame \(frame): \(width) bins between the nulls")
+            #expect(abs(width - 4) <= 1e-6, "Hann, frame \(frame): \(width) bins")
+            // At 64 the zero falls on a point of the scan (2 = 1.875 + 128 / 1 024 bins), so it is read exactly.
+            #expect(frame != 64 || width == 4, "Hann, frame 64: \(width) bins")
+        }
     }
 
     // MARK: Shape, edges, the tail (WP-501d)
@@ -168,14 +194,18 @@ struct WindowAnalysisTests {
         #expect(bump.smoothness == 4 && bump.discontinuities.isEmpty, "4 stands for the fourth derivative or any beyond it")
     }
 
-    @Test(arguments: [(64, 0.3), (1_024, 0.3), (1_024, 0.7183), (4_096, 0.123456), (16_384, 0.6)])
+    // Above 4 096 samples a step of the finest grid spans several samples: 0.59985595703125 is
+    // 9 828.04 samples into 16 384, and 1 000.02 / 4 096 is 16 000.32 into 65 536.
+    @Test(arguments: [(64, 0.3), (1_024, 0.3), (1_024, 0.7183), (4_096, 0.123456), (8_192, 0.59985595703125), (16_384, 0.6),
+                      (16_384, 0.59985595703125), (65_536, 1000.02 / 4096)])
     func anInteriorJumpIsLocatedWithinOneSample(frame: Int, position: Double) async throws {
         let analysis = try await Window.custom { $0 < position ? 0.5 : 1 }.analysis(frame: frame)
         #expect(analysis.smoothness == 0)
         let interior = analysis.discontinuities.filter { $0.position > 0.01 && $0.position < 0.99 }
         #expect(interior.count == 1, "\(analysis.discontinuities)")
         let jump = try #require(interior.first)
-        #expect(abs(jump.position - position) <= 1.0 / Double(Swift.min(frame, 4_096)), "found at \(jump.position), within one sample of \(position)")
+        print("measured WP-501e: frame \(frame), a jump at \(position * Double(frame)) samples placed at \(jump.position * Double(frame)), \(abs(jump.position - position) * Double(frame)) sample off")
+        #expect(abs(jump.position - position) <= 1.0 / Double(frame), "found at \(jump.position), within one sample of \(position)")
         expectClose(jump.size, 0.5, .absolute(1e-9))
         // The edges are jumps too: from 0 outside to 0.5, and from 1 to 0.
         #expect(analysis.discontinuities.count == 3 && analysis.discontinuities.first?.size == 0.5 && analysis.discontinuities.last?.size == 1)
@@ -216,6 +246,29 @@ struct WindowAnalysisTests {
         #expect(rectangular.isNonZeroOverlapAdd == true && rectangular.isConstantOverlapAdd == true)
         let beyond = try await Window.rectangular.analysis(frame: 512, hop: 600)
         #expect(beyond.isNonZeroOverlapAdd == false && beyond.isConstantOverlapAdd == false, "a hop above the frame leaves samples no frame reaches")
+    }
+
+    @Test func theOverlapAddVerdictTurnsAtItsThreshold() async throws {
+        // At frame 1 024: three ripples above the threshold of 10⁻¹⁰, the nearest within a factor
+        // of 10 (Kaiser β 24), and Hann at a quarter frame, at round-off. The ripple is (largest −
+        // least) of the shifted sums over the larger of their magnitudes.
+        let rows: [(window: Window, hop: Int, isConstant: Bool)] = [
+            (.gaussian(sigma: 0.1), 128, false),
+            (.kaiser(beta: 14), 128, false),
+            (.kaiser(beta: 24), 128, false),
+            (.hann, 256, true),
+        ]
+        var nearest: Double?
+        for row in rows {
+            let analysis = try await row.window.analysis(frame: 1_024, hop: row.hop)
+            let ripple = try #require(analysis.overlapRipple)
+            print("measured overlap ripple: \(row.window), frame 1024, hop \(row.hop): \(ripple)")
+            #expect(analysis.isConstantOverlapAdd == row.isConstant, "\(row.window), hop \(row.hop): ripple \(ripple)")
+            #expect(row.isConstant || ripple > 1e-10, "\(row.window), hop \(row.hop): the ripple \(ripple) is above the threshold")
+            if row.window == .kaiser(beta: 24) { nearest = ripple }
+        }
+        let ripple = try #require(nearest)
+        #expect(ripple > 1e-10 && ripple < 1e-9, "Kaiser β 24 pins the threshold from above within a factor of 10: \(ripple)")
     }
 
     // MARK: Errors, cancellation, the background (BG-1…3)
@@ -284,6 +337,74 @@ struct WindowAnalysisTests {
             Tap { STFT(frame: 1_024, hop: 256, window: .hamming); Emit(to: CountingSink<Spectrum<LinearFrequency, ComplexValues>>()) }
         })
         #expect(two.count == 2 && two.contains { $0[0] == "window hamming: 1024 samples, hop 256" } && two.contains { $0[0] == "window custom: 512 samples, hop 128" })
+    }
+
+    /// The reports logged while `pipeline` is attached `runs` times, one after the other.
+    private func reports(of pipeline: Pipeline<Samples, Samples>, runs: Int = 1) throws -> [[String]] {
+        let signal = TestSignal.whiteNoise(count: 4_096, seed: 1)
+        let heard = Recorded()
+        try WindowDiagnostics.$recorder.withValue({ heard.note($0) }) {
+            for _ in 0 ..< runs { _ = try pipeline.run(on: signal, format: mono48) }
+        }
+        return heard.reports
+    }
+
+    @Test func aLoggedSynthesisWindowIsReportedOncePerAttachment() throws {
+        let synthesis = Pipeline { STFT(frame: 1_024, hop: 256); InverseSTFT(window: .hann.logged()); Emit(to: CountingSink<Samples>()) }
+        let once = try reports(of: synthesis)
+        #expect(once.count == 1, "one report per attachment")
+        let report = try #require(once.first)
+        #expect(report.count == 18 && report[0] == "window hann: 1024 samples, hop 256", "on the frame and the hop of its scope: \(report)")
+        #expect(try reports(of: synthesis, runs: 2).count == 2, "a second attachment gives a second report")
+        #expect(try reports(of: Pipeline { STFT(frame: 1_024, hop: 256); InverseSTFT(); Emit(to: CountingSink<Samples>()) }).isEmpty, "an unlogged synthesis window is silent")
+        // A window written once is reported once: by the analysis, not again by its inverse.
+        let analysis = STFT(frame: 1_024, hop: 256, window: .hann.logged())
+        let pair = try reports(of: Pipeline { analysis; analysis.inverse; Emit(to: CountingSink<Samples>()) })
+        #expect(pair.count == 1, "\(pair.map { $0[0] })")
+    }
+
+    @Test func aLoggedAndAnUnloggedInverseAreDifferentSteps() throws {
+        // The unlogged one first: were the two one node, the logged one would share the unlogged one's and stay silent.
+        let heard = try reports(of: Pipeline {
+            Tap { STFT(frame: 1_024, hop: 256); InverseSTFT(); Emit(to: CountingSink<Samples>()) }
+            Tap { STFT(frame: 1_024, hop: 256); InverseSTFT(window: .hann.logged()); Emit(to: CountingSink<Samples>()) }
+        })
+        #expect(heard.count == 1 && heard.first?.first == "window hann: 1024 samples, hop 256", "\(heard.map { $0[0] })")
+    }
+
+    @Test func theConstantQStepsAndTheTempogramReportALoggedWindow() throws {
+        func steps(_ window: Window) -> [(name: String, pipeline: Pipeline<Samples, Samples>)] {
+            [
+                ("ConstantQ", Pipeline {
+                    Tap { ConstantQ(fmin: .hertz(110), binsPerOctave: 12, window: window); Emit(to: CountingSink<Spectrum<ConstantQFrequency, ComplexValues>>()) }
+                }),
+                ("ConstantQScale", Pipeline {
+                    Tap {
+                        STFT(frame: 8_192, hop: 2_048); Power(); ConstantQScale(fmin: .hertz(110), binsPerOctave: 12, window: window)
+                        Emit(to: CountingSink<Spectrum<ConstantQFrequency, PowerValues>>())
+                    }
+                }),
+                ("Tempogram", Pipeline {
+                    Tap {
+                        STFT(frame: 2_048, hop: 512, normalization: .amplitude); Power(); MelScale(bands: 128); Decibels(); OnsetStrength()
+                        Tempogram(.autocorrelation, taper: window); Emit(to: CountingSink<TempoSpectrum>())
+                    }
+                }),
+            ]
+        }
+        for (name, pipeline) in steps(.hann.logged()) {
+            let heard = try reports(of: pipeline)
+            #expect(heard.count == 1, "\(name): one report per attachment")
+            let report = try #require(heard.first)
+            print("measured WIN-5: \(name) reports \(report[0])")
+            // The constant-Q steps on their longest atom, the tempogram on its window of the novelty curve; no hop.
+            #expect(report.count == 17 && report[0].hasPrefix("window hann: ") && !report[0].contains("hop"), "\(name): \(report)")
+            #expect(!report.contains { $0.hasPrefix("non-zero overlap-add") }, "\(name): without a hop, no overlap-add lines")
+            #expect(try reports(of: pipeline, runs: 2).count == 2, "\(name): a second attachment gives a second report")
+        }
+        for (name, pipeline) in steps(.hann) {
+            #expect(try reports(of: pipeline).isEmpty, "\(name): an unlogged window is silent")
+        }
     }
 }
 

@@ -11,7 +11,7 @@ Stability register row 19. Code: `Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.s
 1. **Phase unwrapping is ambiguous.** The complex cepstrum needs the phase as a continuous function of frequency, and the transform gives it modulo 2π at N/2 + 1 points. Where the true phase moves by π or more from one bin to the next there is no way to tell which turn it took: near a zero of the spectrum, in noise, and for a signal that sits half a frame into its frame.
 2. **A delay is a ramp.** A signal d samples into the frame carries a phase of −2π·d·k / N. Left in, the ramp is the cepstrum of the delay, (−1)ⁿ·d / n over every quefrency: it buries the cepstrum of the signal, makes most phase steps large (hazard 1), and costs digits, since a frame of single-precision values then has to carry a phase of up to π·d.
 3. **The sign of bin 0.** A real signal has a real bin 0; where it is negative the phase starts at π and the logarithm of a negative number is asked for.
-4. The logarithm of a magnitude at zero, as for the real cepstrum (`cepstrum.md`). In the round trip a bin at the floor comes back as the floor.
+4. The logarithm of a magnitude at zero (`cepstrum.md`, hazard 1). The complex kind keeps the absolute floor: since 2026-11-29 the real and the power cepstrum also raise the magnitude to 10⁻⁷ of the frame's largest (CR-039 item 2), and the complex one does not. Its output is inverted, and a floor that rose with the frame would bring back 10⁻⁷ of the peak wherever the original lay below it. Its inversion report would also count nearly every bin of a harmonic frame at the floor: 1 875 of 2 049 at 97 Hz. In the round trip a bin at the floor comes back as the floor.
 
 ## Bound or measured behaviour
 
@@ -38,7 +38,7 @@ The impulse of the library, seen 64 samples into a frame, has a cepstrum that is
 - **The delay and the sign travel with the frame**, as two values after the N quefrencies (`CepstrumLayout`). `InverseCepstrum` puts the ramp and the sign back; `Lifter` leaves the two values alone.
 - **Double precision** for the logarithm, the phase (`vvatan2`), the unwrapping and both transforms; the frame is rounded to `Float` once, after the delay is out.
 - **The ambiguity is reported, not hidden.** The inversion report of `Cepstrum` (§6.13) carries "a phase unwrapped without ambiguity" with the largest phase step found and its margin under π, and "a finite log spectrum" with the bins at the floor and what they cost: the floor over the frame's maximum, which is the predicted error.
-- The floor of the logarithm, as in `cepstrum.md`.
+- The floor of the logarithm, as in `cepstrum.md`: the stated floor alone, without the relative floor of the real and the power cepstrum (hazard 4). The complex kind clamps at the same threshold as before that floor was added, so the table above does not move.
 
 ## Stress test
 

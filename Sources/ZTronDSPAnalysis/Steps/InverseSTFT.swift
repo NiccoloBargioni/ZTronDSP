@@ -28,7 +28,10 @@ import ZTronDSPCore
 ///   that covers it. The delay is reported as latency (REAL-5), and the output begins with
 ///   that many zeros, as the output of a filter does.
 /// - With a constant-overlap-add window the reconstruction is exact to the round-off of the
-///   transform (SNR ≥ 100 dB). §6.13 gives the report.
+///   transform (SNR ≥ 100 dB): from the first sample in centred framing, and, in causal
+///   framing, from one frame in. Before that, the round-off is divided by the window (for
+///   causal Hann 4 096/1 024, 42 dB over the 26 624 samples a test signal gives back, against
+///   138 dB from one frame in). §6.13 gives the report.
 ///
 /// Switched off, it suspends the rest of its branch (ACT-3). An immutable value, usable on any
 /// thread. Its backend is kept boxed (`AnyStrategy`): creating one, and reading `backend`, allocate
@@ -52,10 +55,16 @@ public struct InverseSTFT: PipelineStage {
     /// False only for the round trip of an inversion report, which measures what a window
     /// that fails the overlap-add condition loses instead of refusing it (INV-3).
     let enforcesOverlapAdd: Bool
+    /// True when the step reports its window's analysis once per attachment (WIN-5): for a
+    /// window written `.logged()`, unless the step is the `inverse` of an `STFT`, whose
+    /// analysis reports that window already.
+    let logs: Bool
 
     /// The synthesis for an analysis with `window`, `normalization` and `alignment`, by the
     /// transform of `backend`. Nothing is checked here: `lower(_:)` checks the frames at the
-    /// step's position and the overlap-add condition when the plan is compiled (O-17).
+    /// step's position and the overlap-add condition when the plan is compiled (O-17). A
+    /// window written `.logged()` has its analysis logged once per attachment, when the node
+    /// is made (WIN-5).
     public init(
         window: Window = .hann, normalization: WindowNormalization = .none, alignment: FrameAlignment = .causal,
         backend: some FFTBackend = .vDSP, isActive: some ActivationSource = .active
@@ -66,6 +75,7 @@ public struct InverseSTFT: PipelineStage {
         self.backendBox = AnyStrategy(backend)
         self.activation = isActive.stageActivation
         self.enforcesOverlapAdd = true
+        self.logs = window.isLogged
     }
 
     /// The transform backend the step was declared with.
@@ -79,6 +89,9 @@ public struct InverseSTFT: PipelineStage {
         let scale: Float
         let alignment: FrameAlignment
         let backend: AnyStrategy
+        /// A logged window writes its analysis when the node is made (WIN-5), so a logged and
+        /// an unlogged synthesis of one window are two nodes.
+        let logs: Bool
     }
 
     /// Samples the output is delayed by against the input of the analysis: what a sample
@@ -122,14 +135,15 @@ public struct InverseSTFT: PipelineStage {
         }
 
         let delay = InverseSTFT.delay(frame: frame, hop: hop, alignment: alignment)
-        let window = sampled.single, scale = Float(1 / factor), alignment = alignment
-        let key = Key(frame: frame, hop: hop, transformLength: length, window: window, scale: scale, alignment: alignment, backend: backendBox)
+        let taper = sampled.single, scale = Float(1 / factor), alignment = alignment, window = window, logs = logs
+        let key = Key(frame: frame, hop: hop, transformLength: length, window: taper, scale: scale, alignment: alignment, backend: backendBox, logs: logs)
         context.emit(.analysis(AnalysisStep(
             name: "InverseSTFT", key: key, output: .samples(channelCount: 1, maximumFrames: hop),
             scope: .samples(maximumBlockFrames: hop, channelCount: 1), latency: Double(delay.own) / rate
         ) { () throws(DSPError) -> any AnalysisNode in
-            try InverseSTFTNode(frame: frame, hop: hop, window: window, scale: scale, alignment: alignment, preroll: delay.total,
-                                ownDelay: delay.own, plan: backend.makePlan(length: length), sampleRate: rate)
+            if logs { WindowDiagnostics.logAttachment(of: window, frame: frame, hop: hop) }
+            return try InverseSTFTNode(frame: frame, hop: hop, window: taper, scale: scale, alignment: alignment, preroll: delay.total,
+                                       ownDelay: delay.own, plan: backend.makePlan(length: length), sampleRate: rate)
         }))
     }
 }
@@ -147,21 +161,23 @@ extension Pipeline where Output == Spectrum<LinearFrequency, ComplexValues> {
 
 extension STFT {
     /// The synthesis that undoes this analysis: an `InverseSTFT` with its window, its
-    /// normalisation, its alignment and its backend (INV-1). Usable on any thread; it does not
+    /// normalisation, its alignment and its backend (INV-1). It does not log a window written
+    /// `.logged()` again: this analysis reports it (WIN-5). Usable on any thread; it does not
     /// allocate.
     public var inverse: InverseSTFT {
-        InverseSTFT(window: window, normalization: normalization, alignment: alignment, backendBox: backendBox, activation: .active)
+        InverseSTFT(window: window, normalization: normalization, alignment: alignment, backendBox: backendBox, activation: .active, logs: false)
     }
 }
 
 extension InverseSTFT {
     init(window: Window, normalization: WindowNormalization, alignment: FrameAlignment, backendBox: AnyStrategy, activation: StageActivation,
-         enforcesOverlapAdd: Bool = true) {
+         enforcesOverlapAdd: Bool = true, logs: Bool = false) {
         self.window = window
         self.normalization = normalization
         self.alignment = alignment
         self.backendBox = backendBox
         self.activation = activation
         self.enforcesOverlapAdd = enforcesOverlapAdd
+        self.logs = logs
     }
 }

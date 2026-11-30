@@ -141,6 +141,50 @@ struct OverlapAdderTests {
         #expect(output[0] == 0, "the Hann window is zero at its first sample: nothing to divide by, so zero (NUM-1)")
     }
 
+    /// `signal` cut into frames of `window.count` samples every `hop`, each multiplied by the window and offset by
+    /// `offset`, then overlap-added: the samples `add` writes, frame after frame.
+    private func overlapAdd(_ signal: [Float], window: [Float], hop: Int, offset: Float) throws -> [Float] {
+        let size = window.count
+        let adder = try OverlapAdder(frameSize: size, hopSize: hop, window: window)
+        var output: [Float] = []
+        var chunk = [Float](repeating: 0, count: size)
+        var start = 0
+        while start + size <= signal.count {
+            let frame = (0 ..< size).map { signal[start + $0] * window[$0] + offset }
+            frame.withUnsafeBufferPointer { input in chunk.withUnsafeMutableBufferPointer { adder.add(input.baseAddress!, into: $0.baseAddress!) } }
+            output.append(contentsOf: chunk.prefix(hop))
+            start += hop
+        }
+        return output
+    }
+
+    /// A-13: each sample is divided by the Σw² of the frames that cover it, so an exact frame gives an exact output
+    /// from the first sample on, where one frame alone covers a sample as in the steady state. Sample 0 is 0: w[0]² = 0.
+    @Test func anExactFrameIsExactFromTheFirstSample() throws {
+        let size = 256, hop = 64
+        let window = hann(size)
+        let signal = TestSignal.whiteNoise(count: size + 3 * hop, seed: 513)
+        let output = try overlapAdd(signal, window: window, hop: hop, offset: 0)
+        #expect(output.count == size)
+        #expect(output[0] == 0, "w[0]² = 0: nothing to divide by, so zero (NUM-1)")
+        expectClose(Array(output[1 ..< size]), Array(signal[1 ..< size]), .relative(1e-6))
+    }
+
+    /// A-13: an error a frame carries is multiplied by w / Σw²: by 1/w where one frame alone covers a sample, at the
+    /// start of the stream, and by Σw / Σw² = 2 / 1.5 in the steady state of Hann 256 with hop 64.
+    @Test func anErrorAFrameCarriesIsDividedByTheWindow() throws {
+        let size = 256, hop = 64, delta: Float = 1e-6
+        let window = hann(size)
+        let signal = TestSignal.whiteNoise(count: 4 * size, seed: 514)
+        let output = try overlapAdd(signal, window: window, hop: hop, offset: delta)
+        let error = zip(output, signal).map { abs(Double($0) - Double($1)) }
+        let predicted = Double(delta) / Double(window[1])
+        expectClose(error[1], predicted, .relative(0.01), "sample 1: δ / w[1]")
+        let steady = error[size...].max() ?? .infinity
+        #expect(steady < 2 * Double(delta), "from sample 256 on: \(steady)")
+        print("measured A-13: OverlapAdder Hann 256/64, δ = 1e-06 added to every frame value: sample 1 errs by \(error[1]), predicted δ / w[1] = \(predicted); samples 256 ..< \(output.count) by at most \(steady), predicted 2δ / 1.5 = \(2 * Double(delta) / 1.5)")
+    }
+
     @Test func resetReturnsToSilence() throws {
         let adder = try OverlapAdder(frameSize: 8, hopSize: 4, window: [Float](repeating: 1, count: 8))
         var output = [Float](repeating: 9, count: 8)
