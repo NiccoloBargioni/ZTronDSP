@@ -20,17 +20,22 @@ import ZTronDSPCore
 ///   attached, a bin whose atom is longer than the frame is refused, and the error names the
 ///   frame that would hold it and the lowest `fmin` this frame holds. So are bins that reach
 ///   the Nyquist frequency.
-/// - It follows magnitudes or powers on a linear-frequency axis: a band sums energy, and
-///   decibels do not add; a complex spectrum has to become real first; an axis that is no
-///   longer linear cannot be converted. Decibels come after it.
+/// - It follows magnitudes or powers on a linear-frequency axis, the spectra of a transform of
+///   at most 2²⁴ points (2 to 2²³ + 1 bins): a band sums energy, and decibels do not add; a
+///   complex spectrum has to become real first; an axis that is no longer linear cannot be
+///   converted. Decibels come after it.
+/// - A band whose value lies beyond the range of single precision is
+///   `Float.greatestFiniteMagnitude` (NUM-1, CR-040 item 1).
 /// - `sparsity` thins the weights of a band out as it thins a kernel row: no band loses more
 ///   than 0.1 % of the energy of its response.
 /// - Downstream, the environment and the feeds describe a constant-Q axis, so a view labels
 ///   the rows and `ChromaFold` folds them without knowing how they were produced.
 ///
 /// Going back to linear bins is lossy and is not offered (D-10). Switched off, the step
-/// suspends the rest of its branch (ACT-3). An immutable value, usable on any thread; `lower(_:)`
-/// runs on the control context and may allocate.
+/// suspends the rest of its branch (ACT-3). An immutable value. It and every member of it are
+/// usable on any thread, but `lower(_:)`, which runs on the control context and may allocate.
+/// `stageDescription` allocates the description it returns, the first read of `rule` may
+/// allocate the rule, which is kept, and no other member allocates.
 public struct ConstantQScale: ContextDependentStep {
     /// The centre of the lowest bin, before tuning.
     public let fmin: Frequency
@@ -113,15 +118,27 @@ public struct ConstantQScale: ContextDependentStep {
         return geometry
     }
 
-    /// Checks the values against the spectra at the step's position (a transform length, a
-    /// sparsity from 0 up to but not 1, a window over a whole frame, a lowest atom the frame
-    /// holds) and emits the banded or the dense projection, whichever the crossover chooses.
-    /// Control context; may allocate.
+    /// Checks the values against the spectra at the step's position (a spectrum of 2 to
+    /// 2²³ + 1 bins, those of a transform length, below a finite Nyquist frequency; a sparsity
+    /// from 0 up to but not 1, a window over a whole frame, a lowest atom the frame holds) and
+    /// emits the banded or the dense projection, whichever the crossover chooses. Control
+    /// context; may allocate.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
         let environment = context.environment
-        guard case .linearFrequency(let bins, let nyquist)? = environment.frequencyAxis, bins >= 2, nyquist > 0 else {
+        guard case .linearFrequency(let bins, let nyquist)? = environment.frequencyAxis else {
             throw DSPError.unsupportedConfiguration(
                 reason: "ConstantQScale needs the frames of a spectral scope on a linear-frequency axis, and there is none at this position", stage: context.path)
+        }
+        // The spectra of a transform the package runs, refused before anything is computed from the count (§9.3).
+        let mostBins = DSP.longestTransformLength / 2 + 1
+        guard bins >= 2, bins <= mostBins else {
+            throw DSPError.unsupportedConfiguration(
+                reason: "ConstantQScale needs the spectra of a transform of at most \(DSP.longestTransformLength) points, from 2 to \(mostBins) bins: the linear-frequency axis at this position has \(bins)", stage: context.path)
+        }
+        // The bins are laid on a sample rate of twice the Nyquist frequency, which must be finite.
+        guard nyquist > 0, nyquist <= Double.greatestFiniteMagnitude / 2 else {
+            throw DSPError.unsupportedConfiguration(
+                reason: "ConstantQScale lays its bins on a sample rate of twice the Nyquist frequency, which must be positive and finite: the linear-frequency axis at this position reaches \(nyquist) Hz", stage: context.path)
         }
         let length = 2 * (bins - 1)
         guard DSP.isFastLength(length) else {

@@ -943,7 +943,7 @@ the suites feed by hand to place a switch or an update at a known block.
 | Runs on | Control context, when a plan that holds the design is compiled; the background executor, when a design is asked for by itself |
 | Supplies | The protocol's members. A filter family supplies one: its analog low-pass prototype with its edge at 1 rad/s. `orderStrategy` and `fitted(maximumLoss:minimumAttenuation:)` have defaults |
 | Latency and settling | A strategy has none of its own. The stock stage that takes it states them: for an IIR filter no latency, and a settling time from its poles |
-| Threading contract | An immutable value, `Hashable` and `Sendable`, usable on any thread. Designing allocates and belongs to the control context or the background executor, never to the analysis thread. A strategy whose work runs per frame makes, on the control context, the object that does it — `MedianStrategy.makeFilter`, `TempogramMethod.makeTransform`, `MaskStrategy.makeMask` — and that object belongs to the analysis thread, bound by RT-2 |
+| Threading contract | An immutable value, `Hashable` and `Sendable`, usable on any thread. Designing allocates and belongs to the control context or the background executor, never to the analysis thread. A strategy whose work runs per frame makes, on the control context, the object that does it — `MedianStrategy.makeFilter`, `TempogramMethod.makeTransform`, `MaskStrategy.makeMask`, `ChromaNormalization.makeNorm` — and that object belongs to the analysis thread, bound by RT-2 |
 
 `CriticallyDampedFamily` puts every pole of its prototype on one real point. The frequency
 transformation, the bilinear transform with its pre-warping and the pairing into sections are the

@@ -176,4 +176,63 @@ struct ConstantQGeometryTests {
         #expect(a.axis == .constantQ(minimumFrequency: 110, binsPerOctave: 24, binCount: 120) && a.axis.rowCount == 120 && a.axis.unit == .hertz)
         for bin in [0, 23, 119] { expectClose(a.axis.value(ofRow: bin), a.frequency(ofBin: bin), .relative(1e-13)) }
     }
+
+    // MARK: Every index (fix cycle 1 of M5c, D2)
+
+    /// A-1, B-1, B-2: the octave of a bin far outside the geometry trapped in `Int(…)`, its frequency left the range of
+    /// `Double`, and an atom longer than `Int.max` trapped. Both functions are now defined for every `Int`, saturating.
+    @Test func theIndexFunctionsAreDefinedForEveryInt() throws {
+        let bins = [Int.max, Int.min, 36_900, -36_900, -39_600, -2_160, -1_800, -1_700]
+        for binsPerOctave in [1, 36, 64, 1_200] {
+            let geometry = try ConstantQGeometry(minimumFrequency: 32.703_195_662_574_83, octaves: 1, binsPerOctave: binsPerOctave, sampleRate: 48_000)
+            for bin in bins {
+                let frequency = geometry.frequency(ofBin: bin), length = geometry.atomLength(ofBin: bin)
+                #expect(frequency.isFinite && frequency >= 0, "B = \(binsPerOctave), bin \(bin): \(frequency) Hz")
+                #expect(length >= 1, "B = \(binsPerOctave), bin \(bin): \(length) samples")
+            }
+            // The saturated values.
+            #expect(geometry.frequency(ofBin: .max) == .greatestFiniteMagnitude && geometry.frequency(ofBin: .min) == 0, "B = \(binsPerOctave)")
+            #expect(geometry.atomLength(ofBin: .min) == .max && geometry.atomLength(ofBin: .max) == 1, "B = \(binsPerOctave)")
+        }
+        // The values of the findings: bin 36 900 at 36 per octave is octave 1 025, beyond the range; −1 800 has an atom
+        // beyond `Int.max`; −39 600 is octave −1 100, where the frequency is 0 and the atom has no length an `Int` holds.
+        let semitones = try ConstantQGeometry(minimumFrequency: 32.703_195_662_574_83, octaves: 1, binsPerOctave: 36, sampleRate: 48_000)
+        #expect(semitones.frequency(ofBin: 36_900) == .greatestFiniteMagnitude)
+        #expect(semitones.atomLength(ofBin: -1_800) == .max && semitones.atomLength(ofBin: -39_600) == .max && semitones.frequency(ofBin: -39_600) == 0)
+    }
+
+    /// Pins a property: inside the range of `Double` the frequencies keep the bits of the expression they had before
+    /// fix cycle 1 of M5c, written out here as it stood.
+    @Test func theIndexFunctionsKeepTheirBitsInsideTheirRange() throws {
+        func old(_ geometry: ConstantQGeometry, _ bin: Int) -> Double {
+            let octave = Int((Double(bin) / Double(geometry.binsPerOctave)).rounded(.down))
+            let position = bin - octave * geometry.binsPerOctave
+            return geometry.minimumFrequency * pow(2, Double(octave)) * pow(2, (Double(position) + geometry.tuning) / Double(geometry.binsPerOctave))
+        }
+        var compared = 0, differing: [String] = []
+        for binsPerOctave in [1, 12, 36, 64, 1_200] {
+            for tuning in [0, 0.3] {
+                let geometry = try ConstantQGeometry(
+                    minimumFrequency: 32.703_195_662_574_83, octaves: 1, binsPerOctave: binsPerOctave, tuning: tuning, sampleRate: 48_000)
+                for bin in (-64 * binsPerOctave) ... (64 * binsPerOctave) {
+                    let before = old(geometry, bin)
+                    guard before.isFinite, before > 0 else { continue }
+                    compared += 1
+                    if geometry.frequency(ofBin: bin).bitPattern != before.bitPattern, differing.count < 8 {
+                        differing.append("B = \(binsPerOctave), tuning \(tuning), bin \(bin)")
+                    }
+                }
+            }
+        }
+        #expect(compared == 336_138 && differing.isEmpty, "\(compared) compared; differing: \(differing)")
+        // Verifier A's bin of r517_frequencyOfAnAdmittedBinIsFinite, from C1 at 22.05 kHz.
+        let admitted = try ConstantQGeometry(minimumFrequency: 32.7, octaves: 7, binsPerOctave: 36, sampleRate: 22_050)
+        #expect(admitted.frequency(ofBin: 36_900).isFinite)
+    }
+
+    /// A:B-1: a highest bin beyond the range of `Double` is refused with the bound it exceeds, not "inf Hz".
+    @Test func aRefusalNamesTheBoundItEnforces() {
+        let message = errorMessage { _ = try ConstantQGeometry(minimumFrequency: 1e307, octaves: 7, sampleRate: 48_000) }
+        #expect(message?.contains("above 1.7976931348623157e+308 Hz") == true && message?.contains("inf") == false, "\(message ?? "accepted")")
+    }
 }

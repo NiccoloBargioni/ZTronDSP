@@ -101,19 +101,28 @@ struct ConstantQSchedule: Hashable, Sendable {
     ///   - geometry: the bins of the transform.
     ///   - hop: input samples between two frames.
     ///   - filterLength: taps of the half-band filter, odd.
-    /// - Throws: `DSPError.invalidParameter` for a hop the octaves cannot halve (O-17): the
-    ///   reason names the nearest hops they can.
+    /// - Throws: `DSPError.invalidParameter` for more octaves than a hop exists for (more than
+    ///   25), naming `octaves`; for a hop above 2²⁴, naming 2²⁴; and for a hop the octaves cannot
+    ///   halve (O-17), naming the nearest hops they can, each of them legal.
     init(geometry: ConstantQGeometry, hop: Int, filterLength: Int) throws(DSPError) {
         let octaves = geometry.octaves
+        guard octaves <= ConstantQSchedule.mostOctaves else {
+            throw .invalidParameter(
+                stage: .none, parameter: "octaves",
+                reason: "for \(octaves) octaves the hop would be a multiple of 2^\(octaves - 1), above the longest hop supported, \(ConstantQSchedule.longestHop) (2^24): no hop exists, and the transform spans at most \(ConstantQSchedule.mostOctaves) octaves")
+        }
         let step = 1 << (octaves - 1)
+        guard hop <= ConstantQSchedule.longestHop else {
+            throw .invalidParameter(
+                stage: .none, parameter: "hop",
+                reason: "a hop of \(hop) samples is above the longest supported, \(ConstantQSchedule.longestHop) (2^24); the nearest is \(ConstantQSchedule.longestHop)")
+        }
         guard hop >= 1, hop % step == 0 else {
             let rule = octaves == 1 ? "a hop is at least one sample" : "the hop halves from each octave to the next, so for \(octaves) octaves it is a multiple of \(step) (2^\(octaves - 1))"
-            let below = hop / step * step, above = below + step
-            let nearest = hop >= step && below >= step ? "the nearest are \(below) and \(above)" : "the nearest is \(step)"
+            // The hop is at most 2²⁴, a multiple of `step`: the multiple above `below` is at most 2²⁴ too, and no sum overflows.
+            let below = hop >= step ? hop / step * step : 0
+            let nearest = below >= step ? "the nearest are \(below) and \(below + step)" : "the nearest is \(step)"
             throw .invalidParameter(stage: .none, parameter: "hop", reason: "a hop of \(hop) samples cannot be used: \(rule); \(nearest)")
-        }
-        guard hop <= ConstantQSchedule.longestHop else {
-            throw .invalidParameter(stage: .none, parameter: "hop", reason: "a hop of \(hop) samples is above the longest supported, \(ConstantQSchedule.longestHop)")
         }
         let filterDelay = (filterLength - 1) / 2
         var spans: [Int] = [], hops: [Int] = [], delays: [Int] = [0], primes: [Int] = [], firstEnds: [Int] = [], latencies: [Int] = []
@@ -151,4 +160,7 @@ struct ConstantQSchedule: Hashable, Sendable {
 
     /// The longest hop a transform takes.
     static let longestHop = 1 << 24
+
+    /// The most octaves a hop exists for: the hop is a multiple of 2^(octaves − 1) and at most `longestHop`, 2²⁴.
+    static let mostOctaves = 25
 }

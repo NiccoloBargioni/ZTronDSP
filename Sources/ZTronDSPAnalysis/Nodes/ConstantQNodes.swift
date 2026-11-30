@@ -93,7 +93,8 @@ final class SparseKernelProduct {
 
 /// The half-band decimator between two octaves (WP-519): low-pass, then keep every other
 /// sample, on the decimator kernel of the C layer (`vDSP_desamp`, WP-213). Its output does
-/// not depend on how its input is cut into blocks, bit for bit.
+/// not depend on how its input is cut into blocks, bit for bit. The first decimator of a
+/// transform is made with its taps times 2⁻² (`ConstantQNode.headroom`).
 ///
 /// Created and released on the control context; `process` and `reset` belong to the analysis
 /// thread and allocate nothing.
@@ -173,6 +174,9 @@ final class ConstantQOctave {
     let pendingImaginary: AlignedBuffer<Float>
     /// Frames the ring holds.
     let capacity: Int
+    /// The binary exponent by which this octave's signal is smaller than the signal: what its coefficients are scaled
+    /// back by.
+    let headroom: Int
 
     /// Samples of the octave's rate taken since the last reset.
     var received = 0
@@ -183,7 +187,8 @@ final class ConstantQOctave {
     var isPrimed = false
 
     init(
-        span: Int, hop: Int, firstEnd: Int, product: SparseKernelProduct, decimator: HalfBandDecimator?, prime: Int, chunk: Int, capacity: Int
+        span: Int, hop: Int, firstEnd: Int, product: SparseKernelProduct, decimator: HalfBandDecimator?, prime: Int, chunk: Int, capacity: Int,
+        headroom: Int
     ) throws(DSPError) {
         self.span = span
         self.hop = hop
@@ -192,6 +197,7 @@ final class ConstantQOctave {
         self.decimator = decimator
         self.prime = prime
         self.capacity = capacity
+        self.headroom = headroom
         history = try HistoryBuffer(count: span)
         halved = try AlignedBuffer<Float>(count: chunk / 2 + 4)
         pendingReal = try AlignedBuffer<Float>(count: capacity * product.rowCount)
@@ -252,6 +258,12 @@ final class ConstantQNode: AnalysisNode {
     /// The most samples the octaves are run over at once, whatever the block.
     static let chunkLimit = 1_024
 
+    /// The binary exponent by which the signal of every octave below the highest is kept smaller than the signal itself:
+    /// the first decimator's taps are the half-band taps times 2^−headroom, so that no partial sum of any decimator
+    /// reaches the largest float for any finite input, and the coefficients of every lower octave are scaled back by
+    /// 2^headroom (NUM-1, CR-040 item 1).
+    static let headroom = 2
+
     /// - Parameters:
     ///   - kernels: one kernel per octave, highest octave first, or a single kernel that
     ///     serves every octave (a `gamma` of 0). Each is for the transform length of `plan`.
@@ -287,6 +299,8 @@ final class ConstantQNode: AnalysisNode {
             index += 1
         }
 
+        // The first decimator's taps times 2^−headroom: exact, the least tap being a normal number.
+        let topTaps = taps.map { $0 * Float(sign: .plus, exponent: -ConstantQNode.headroom, significand: 1) }
         var built: [ConstantQOctave] = []
         var longest = 1
         var depth = 0
@@ -300,8 +314,8 @@ final class ConstantQNode: AnalysisNode {
             let isLowest = depth == octaves - 1
             built.append(try ConstantQOctave(
                 span: span, hop: schedule.hops[depth], firstEnd: schedule.firstEnds[depth], product: products[kernels.count == 1 ? 0 : depth],
-                decimator: isLowest ? nil : try HalfBandDecimator(taps: taps), prime: isLowest ? 0 : schedule.primes[depth],
-                chunk: chunk, capacity: ahead))
+                decimator: isLowest ? nil : try HalfBandDecimator(taps: depth == 0 ? topTaps : taps), prime: isLowest ? 0 : schedule.primes[depth],
+                chunk: chunk, capacity: ahead, headroom: depth == 0 ? 0 : ConstantQNode.headroom))
             longest = max(longest, span)
             depth += 1
         }
@@ -383,18 +397,42 @@ final class ConstantQNode: AnalysisNode {
         }
     }
 
-    /// The coefficients of the frame an octave has just completed, into its ring.
+    /// The coefficients of the frame an octave has just completed, into its ring. Where they are not all finite (the
+    /// transform of a loud frame left the range of single precision), the frame is transformed again as its copy times
+    /// 2^−e, e the exponent of its largest sample, and the coefficients are scaled back, saturating (NUM-1, CR-040
+    /// item 1). An octave below the highest gets back its head-room the same way.
     @inline(__always)
     private func transform(_ level: ConstantQOctave) {
+        let slot = (level.computed % level.capacity) &* rowCount
+        let real = level.pendingReal.baseAddress + slot, imaginary = level.pendingImaginary.baseAddress + slot
+        coefficients(of: level, scaledBy: 0, intoReal: real, imaginary: imaginary)
+        var shift = level.headroom
+        if !(FloatScaling.sumIsFinite(real, count: rowCount) && FloatScaling.sumIsFinite(imaginary, count: rowCount)) {
+            let exponent = FloatScaling.exponent(ofLargestIn: level.history.window, count: level.span) ?? 0
+            coefficients(of: level, scaledBy: -exponent, intoReal: real, imaginary: imaginary)
+            shift &+= exponent
+        }
+        if shift != 0 {
+            FloatScaling.scale(real, byPowerOfTwo: shift, into: real, count: rowCount)
+            FloatScaling.scale(imaginary, byPowerOfTwo: shift, into: imaginary, count: rowCount)
+        }
+    }
+
+    /// The frame of an octave times 2^k, padded with zeros, transformed, and multiplied by the octave's kernel.
+    @inline(__always)
+    private func coefficients(
+        of level: ConstantQOctave, scaledBy k: Int, intoReal real: UnsafeMutablePointer<Float>, imaginary: UnsafeMutablePointer<Float>
+    ) {
         let stride = MemoryLayout<Float>.stride
-        memcpy(frame.baseAddress, level.history.window, level.span &* stride)
+        if k == 0 {
+            memcpy(frame.baseAddress, level.history.window, level.span &* stride)
+        } else {
+            FloatScaling.scale(level.history.window, byPowerOfTwo: k, into: frame.baseAddress, count: level.span)
+        }
         // A shorter span than the one before it leaves that one's samples behind.
         if level.span < longestSpan { memset(frame.baseAddress + level.span, 0, (longestSpan &- level.span) &* stride) }
         plan.forward(frame.baseAddress, real: spectrumReal.baseAddress, imaginary: spectrumImaginary.baseAddress)
-        let slot = (level.computed % level.capacity) &* rowCount
-        level.product.apply(
-            real: spectrumReal.baseAddress, imaginary: spectrumImaginary.baseAddress,
-            intoReal: level.pendingReal.baseAddress + slot, imaginary: level.pendingImaginary.baseAddress + slot)
+        level.product.apply(real: spectrumReal.baseAddress, imaginary: spectrumImaginary.baseAddress, intoReal: real, imaginary: imaginary)
     }
 
     func reset() {

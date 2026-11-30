@@ -73,7 +73,11 @@ struct Halve: SequenceStage {
 
 // Strategies written outside the package are passed the same way as the stock ones (§5.3).
 struct Halved: ChromaNormalization {
-    func norm(of chroma: UnsafeBufferPointer<Float>) -> Float { 2 }
+    func makeNorm() -> any ChromaNormFunction { HalvedNorm() }
+}
+
+final class HalvedNorm: ChromaNormFunction {
+    func norm(of classes: UnsafeBufferPointer<Double>) -> Double { 2 }
 }
 
 final class Quiet: AnalysisNode {

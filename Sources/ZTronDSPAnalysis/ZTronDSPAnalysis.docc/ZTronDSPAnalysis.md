@@ -77,6 +77,7 @@ return are immutable values, usable on any thread.
 - ``ConstantQKernel``
 - ``ChromaFold``
 - ``ChromaNormalization``
+- ``ChromaNormFunction``
 - ``L1ChromaNormalization``
 - ``L2ChromaNormalization``
 - ``MaximumChromaNormalization``

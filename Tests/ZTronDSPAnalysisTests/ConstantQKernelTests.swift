@@ -274,6 +274,8 @@ struct ConstantQKernelTests {
         #expect(refusal(octave: 3)?.contains("octave 3 is not one of the 3 octaves") == true && refusal(octave: -1) != nil)
         #expect(refusal(sparsity: 1)?.contains("sparsity") == true && refusal(sparsity: -0.1) != nil && refusal(sparsity: .nan) != nil && refusal(sparsity: 0.999) == nil)
         #expect(refusal(length: 500)?.contains("not a transform length") == true, "a length the transform does not take")
+        #expect(refusal(length: .max)?.contains("a transform takes at most 16 777 216 points (2²⁴), not 9223372036854775807") == true,
+                "A:B-3: the refusal names the bound, and no length beyond it")
         #expect(refusal(length: 256)?.contains("does not hold the longest atom") == true, "a length shorter than the atoms")
         #expect(refusal(window: .hann.half)?.contains("first half") == true)
         #expect(refusal(window: .custom { $0 < 0.5 ? 1 : -1 })?.contains("no gain to normalise") == true, "a window without a sum")

@@ -13,13 +13,17 @@ import ZTronDSPCore
 /// Pipeline { ChromaCQT(to: chromagram) }
 /// ```
 ///
-/// The samples pass on unchanged: the analysis is a side branch. The arguments are those of
-/// ``ConstantQ`` and of ``ChromaFold``; `binsPerOctave` must be a multiple of 12. A
+/// The samples pass on unchanged: the analysis is a side branch. Of the arguments of
+/// ``ConstantQ`` it takes `fmin`, `octaves`, `binsPerOctave`, `tuning`, `gamma` and `hop`, and of
+/// those of ``ChromaFold`` `normalization` and `threshold`, with the same defaults. Every other
+/// argument keeps its default: for a window, a sparsity, a strategy, a channel policy or a floor
+/// of your own, write the tap out. `binsPerOctave` must be a multiple of 12. A
 /// `HeatmapFeed` receives every frame, with the twelve pitch classes as its rows; a
 /// `Binding<[Float]>` receives a new array of twelve values per delivery, at the result rate
 /// (OUT-5). The frames describe the signal a latency ago, that of the transform's longest
 /// atom: `gamma` above 0 shortens it. Switched off, the branch is suspended (ACT-3). An
-/// immutable value, usable on any thread; creating one allocates its expansion.
+/// immutable value. It and every member of it are usable on any thread; creating one allocates
+/// its expansion, and no other member allocates.
 public struct ChromaCQT: Recipe {
     /// Audio samples.
     public typealias Input = Samples

@@ -22,8 +22,9 @@ import ZTronDSPCore
 /// of a transform that runs in real time.
 ///
 /// A geometry is what the steps of §6.8 compute from their arguments and the sample rate at their
-/// position; it is a table, not something a step is given. An immutable value, usable on any
-/// thread; creating one allocates only the error it throws.
+/// position; it is a table, not something a step is given. An immutable value. It and every member
+/// of it are usable on any thread; creating one allocates only the error it throws, `frequencies`
+/// and `atomLengths` allocate the arrays they return, and no other member allocates.
 public struct ConstantQGeometry: Hashable, Sendable {
     /// Samples per second of the signal the atoms are laid on.
     public let sampleRate: Double
@@ -39,6 +40,11 @@ public struct ConstantQGeometry: Hashable, Sendable {
     public let filterScale: Double
     /// The bandwidth every bin is widened by, in hertz: 0 for constant Q.
     public let gamma: Double
+
+    /// The most octaves a geometry spans.
+    static let mostOctaves = 32
+    /// The most bins an octave of a geometry holds.
+    static let mostBinsPerOctave = 1_200
 
     /// - Parameters:
     ///   - minimumFrequency: above 0 Hz.
@@ -60,11 +66,13 @@ public struct ConstantQGeometry: Hashable, Sendable {
         guard minimumFrequency > 0, minimumFrequency.isFinite else {
             throw .invalidParameter(stage: .none, parameter: "fmin", reason: "the lowest bin sits above 0 Hz, not at \(minimumFrequency) Hz")
         }
-        guard octaves >= 1, octaves <= 32 else {
-            throw .invalidParameter(stage: .none, parameter: "octaves", reason: "a constant-Q transform spans between 1 and 32 octaves, not \(octaves)")
+        guard octaves >= 1, octaves <= ConstantQGeometry.mostOctaves else {
+            throw .invalidParameter(
+                stage: .none, parameter: "octaves", reason: "a constant-Q transform spans between 1 and \(ConstantQGeometry.mostOctaves) octaves, not \(octaves)")
         }
-        guard binsPerOctave >= 1, binsPerOctave <= 1_200 else {
-            throw .invalidParameter(stage: .none, parameter: "binsPerOctave", reason: "an octave holds between 1 and 1 200 bins, not \(binsPerOctave)")
+        guard binsPerOctave >= 1, binsPerOctave <= ConstantQGeometry.mostBinsPerOctave else {
+            throw .invalidParameter(
+                stage: .none, parameter: "binsPerOctave", reason: "an octave holds between 1 and \(ConstantQGeometry.mostBinsPerOctave) bins, not \(binsPerOctave)")
         }
         guard tuning.isFinite, abs(tuning) <= 1 else {
             throw .invalidParameter(stage: .none, parameter: "tuning", reason: "tuning is a fraction of a bin between −1 and 1, not \(tuning)")
@@ -91,9 +99,10 @@ public struct ConstantQGeometry: Hashable, Sendable {
             // n octaves fit while 2^n · lowestTop stays below the Nyquist frequency.
             let fitting = lowestTop < nyquist ? max(Int(log2(nyquist / lowestTop).rounded(.up)) - 1, 0) : 0
             let advice = fitting >= 1 ? "\(fitting) octave\(fitting == 1 ? "" : "s") above \(minimumFrequency) Hz fit below it" : "not one octave above \(minimumFrequency) Hz fits below it"
+            let at = highest < .greatestFiniteMagnitude ? "at \(highest) Hz" : "above \(Double.greatestFiniteMagnitude) Hz"
             throw .invalidParameter(
                 stage: .none, parameter: "octaves",
-                reason: "the highest of \(octaves * binsPerOctave) bins sits at \(highest) Hz, which is not below the Nyquist frequency of \(nyquist) Hz at this position; \(advice)")
+                reason: "the highest of \(octaves * binsPerOctave) bins sits \(at), which is not below the Nyquist frequency of \(nyquist) Hz at this position; \(advice)")
         }
         // The longest atom is counted in an `Int`: a lowest bin a fraction of a hertz above 0 has none.
         guard q * sampleRate / (frequency(ofBin: 0) + gamma / alpha) < 1e12 else {
@@ -114,19 +123,27 @@ public struct ConstantQGeometry: Hashable, Sendable {
     public var q: Double { filterScale / alpha }
 
     /// The centre of bin `bin` in hertz, `minimumFrequency · 2^((bin + tuning) / B)`. Bins an
-    /// octave apart are a factor of exactly two apart. The formula holds for any index, also
-    /// outside `0 ..< binCount`.
+    /// octave apart are a factor of exactly two apart. Defined for every `Int`, also outside
+    /// `0 ..< binCount`: the octave and the bin within it come from integer floor division; where
+    /// the formula leaves the range of `Double`, the centre is `Double.greatestFiniteMagnitude`
+    /// above it and 0 below it (CR-041 item 2). Usable on any thread; it does not allocate.
     public func frequency(ofBin bin: Int) -> Double {
-        let octave = Int((Double(bin) / Double(binsPerOctave)).rounded(.down))
-        let position = bin - octave * binsPerOctave
-        return minimumFrequency * pow(2, Double(octave)) * pow(2, (Double(position) + tuning) / Double(binsPerOctave))
+        var (octave, position) = bin.quotientAndRemainder(dividingBy: binsPerOctave)
+        if position < 0 {
+            octave -= 1
+            position += binsPerOctave
+        }
+        let value = minimumFrequency * pow(2, Double(octave)) * pow(2, (Double(position) + tuning) / Double(binsPerOctave))
+        return Swift.min(value, .greatestFiniteMagnitude)
     }
 
     /// The centre of every bin, lowest first. It allocates the array it returns.
     public var frequencies: [Double] { (0 ..< binCount).map { frequency(ofBin: $0) } }
 
     /// The length of the atom of bin `bin` in samples at `sampleRate`:
-    /// `⌈Q · sampleRate / (fₖ + γ/α)⌉`.
+    /// `⌈Q · sampleRate / (fₖ + γ/α)⌉`, at least 1. Defined for every `Int`: where that exceeds
+    /// `Int.max`, or fₖ + γ/α is 0, it is `Int.max` (CR-041 item 2). Far below bin 0 the lengths
+    /// are the formula's and no frame holds them. Usable on any thread; it does not allocate.
     public func atomLength(ofBin bin: Int) -> Int {
         ConstantQGeometry.length(q * sampleRate / (frequency(ofBin: bin) + gamma / alpha))
     }
@@ -167,8 +184,9 @@ public struct ConstantQGeometry: Hashable, Sendable {
         atomLengths(atDepth: depth).max() ?? 1
     }
 
-    /// A length in whole samples: the value rounded up, and never less than one sample.
+    /// A length in whole samples: the value rounded up, never less than one sample, and
+    /// `Int.max` for one an `Int` does not hold (+∞ included).
     private static func length(_ exact: Double) -> Int {
-        Int(max(exact.rounded(.up), 1))
+        Int(exactly: max(exact.rounded(.up), 1)) ?? .max
     }
 }

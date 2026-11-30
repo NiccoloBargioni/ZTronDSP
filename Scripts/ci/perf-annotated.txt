@@ -24,6 +24,13 @@ Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | addRamp
 Sources/ZTronDSPAnalysis/Nodes/LevelAndWaveformNodes.swift | meanSquareInDouble
 Sources/ZTronDSPAnalysis/Nodes/OnsetStrengthNode.swift | meanOfRises
 Sources/ZTronDSPAnalysis/Separation/MaskStrategy.swift | hardShares
+Sources/ZTronDSPAnalysis/Nodes/FloatRange.swift | replaceNonFinite
+Sources/ZTronDSPAnalysis/Steps/ChromaFold.swift | sum
+Sources/ZTronDSPAnalysis/Steps/ChromaFold.swift | largest
+Sources/ZTronDSPAnalysis/Steps/ChromaFold.swift | sumOfSquares
+Sources/ZTronDSPAnalysis/Nodes/ChromaNodes.swift | fold
+Sources/ZTronDSPAnalysis/Nodes/ChromaNodes.swift | keep
+Sources/ZTronDSPAnalysis/Nodes/ChromaNodes.swift | divide
 Sources/ZTronDSPCore/Toolkit/RateChange.swift | subsample
 Sources/ZTronDSPCore/Toolkit/RateChange.swift | upsample
 Sources/ZTronDSPCore/Toolkit/Ramp.swift | render

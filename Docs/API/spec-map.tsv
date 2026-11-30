@@ -184,6 +184,7 @@ ZTronDSPAnalysis	Cepstrum	§6.6	the cepstrum step
 ZTronDSPAnalysis	CepstrumKind	CR-019 item 15	an addition to the public surface that the change request names
 ZTronDSPAnalysis	ChromaCQT	§5.2	named in the text of §5.2
 ZTronDSPAnalysis	ChromaFold	O-7	named in the text of §5.8.1
+ZTronDSPAnalysis	ChromaNormFunction	CR-041 item 5	the function a chroma normalisation makes for the analysis thread
 ZTronDSPAnalysis	ChromaNormalization	§6.8	named in the text of §6.8
 ZTronDSPAnalysis	ConstantQ	§6.8	the constant-Q transform
 ZTronDSPAnalysis	ConstantQGeometry	CR-032 item 3	the bins of a constant-Q transform, as its strategy is given them

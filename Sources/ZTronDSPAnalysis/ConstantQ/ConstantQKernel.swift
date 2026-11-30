@@ -191,8 +191,10 @@ struct ConstantQAtomTransform {
 /// **Storage.** Compressed sparse rows with the real and the imaginary parts apart: Accelerate
 /// has no complex sparse product at the deployment target (E-11).
 ///
-/// The kernel is computed in double precision and kept in single. An immutable value, usable
-/// on any thread; creating it allocates and transforms, and is not for the analysis thread.
+/// The kernel is computed in double precision and kept in single. An immutable value. It and every
+/// member of it are usable on any thread, but creating one, which allocates and transforms, and
+/// `applied(toReal:imaginary:)`, which allocates: neither is for the analysis thread. `dense()`
+/// allocates the two arrays it returns, and no other member allocates.
 public struct ConstantQKernel: Hashable, Sendable {
     /// The least share of its energy a row keeps (§7.5 row 13).
     public static let keptEnergyFloor = 0.999

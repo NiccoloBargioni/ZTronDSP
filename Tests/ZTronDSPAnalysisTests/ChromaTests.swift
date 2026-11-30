@@ -3,19 +3,56 @@ import SwiftUI
 import Testing
 @testable import ZTronDSPAnalysis
 @testable import ZTronDSPCore
+import ZTronDSPDesign
 import ZTronDSPTesting
 
 /// A chroma normalisation of the tests' own: a strategy written outside the package is passed
 /// the same way as a stock one (§5.3). It divides by twice the largest value.
 struct HalvingChromaNormalization: ChromaNormalization {
-    func norm(of chroma: UnsafeBufferPointer<Float>) -> Float {
-        var largest: Float = 0
+    func makeNorm() -> any ChromaNormFunction { HalvingChromaNorm() }
+}
+
+/// The function of `HalvingChromaNormalization`: twice the largest value.
+final class HalvingChromaNorm: ChromaNormFunction {
+    func norm(of classes: UnsafeBufferPointer<Double>) -> Double {
+        var largest = 0.0
         var index = 0
-        while index < chroma.count {
-            if chroma[index] > largest { largest = chroma[index] }
+        while index < classes.count {
+            if classes[index] > largest { largest = classes[index] }
             index += 1
         }
         return 2 * largest
+    }
+}
+
+/// A normalisation of the tests' own whose function cannot be made.
+struct RefusingChromaNormalization: ChromaNormalization {
+    func makeNorm() throws(DSPError) -> any ChromaNormFunction {
+        throw .invalidParameter(stage: .none, parameter: "normalization", reason: "this normalisation makes no norm")
+    }
+}
+
+/// A normalisation of the tests' own whose function keeps an array, allocated when it is made.
+struct WeighingChromaNormalization: ChromaNormalization {
+    func makeNorm() -> any ChromaNormFunction { WeighingChromaNorm(weights: (0 ..< 12).map { 1 + Double($0) / 12 }) }
+}
+
+/// The function of `WeighingChromaNormalization`: the sum of the values, each times its weight.
+final class WeighingChromaNorm: ChromaNormFunction {
+    let weights: [Double]
+
+    init(weights: [Double]) {
+        self.weights = weights
+    }
+
+    func norm(of classes: UnsafeBufferPointer<Double>) -> Double {
+        var sum = 0.0
+        var index = 0
+        while index < classes.count, index < weights.count {
+            sum += weights[index] * classes[index]
+            index += 1
+        }
+        return sum
     }
 }
 
@@ -190,14 +227,86 @@ struct ChromaTests {
         #expect(try chroma(faint, ChromaFold(floor: 1e-13)) == [Float](repeating: 1, count: 12), "above its floor a frame is divided by its norm")
         #expect(try chroma(faint, ChromaFold(normalization: .none)).allSatisfy { $0 == 2e-12 }, "without a norm there is nothing to divide by")
         #expect(try chroma([Float](repeating: 0, count: 24), ChromaFold(floor: 0)) == [Float](repeating: 0, count: 12), "0 / 0 is twelve zeros whatever the floor")
-        // Magnitudes single precision cannot add: twelve zeros, not infinity or NaN (NUM-1).
-        let huge = [Float](repeating: .greatestFiniteMagnitude, count: 24)
-        for fold in [ChromaFold(), ChromaFold(normalization: .none), ChromaFold(normalization: .l2)] {
-            #expect(try chroma(huge, fold) == [Float](repeating: 0, count: 12))
-        }
+        // Magnitudes single precision cannot add: the sums, the norm and the quotients are formed in double precision, so
+        // the frame is its chroma (NUM-1, CR-041 item 5).
+        let huge = [Float](repeating: .greatestFiniteMagnitude, count: 24), root = Float(1 / 12.0.squareRoot())
+        #expect(try chroma(huge) == [Float](repeating: 1, count: 12))
+        #expect(try chroma(huge, ChromaFold(normalization: .none)) == [Float](repeating: .greatestFiniteMagnitude, count: 12))
+        expectClose(try chroma(huge, ChromaFold(normalization: .l2)), [Float](repeating: root, count: 12), .relative(1e-7), "under .l2, twelve 1/√12")
         let large = try chroma([Float](repeating: 1e30, count: 24), ChromaFold(normalization: .l2))
-        #expect(large.allSatisfy { $0 == 0 }, "squares that overflow have no norm: \(large)")
+        expectClose(large, [Float](repeating: root, count: 12), .relative(1e-7), "squares single precision cannot hold have their norm: \(large)")
         #expect(try chroma([Float](repeating: 1e30, count: 24)) == [Float](repeating: 1, count: 12))
+    }
+
+    // MARK: The norm in double precision (fix cycle 1 of M5c, D6)
+
+    /// A-16 and B-13 (b): a loud frame was twelve zeros, its class sums, their total or its squares having overflowed in
+    /// single precision. The fold now sums, normalises and divides in double precision.
+    @Test func aLoudFrameIsNormalisedAsTheDefinitionSays() throws {
+        let largest = Float.greatestFiniteMagnitude, root = Float(1 / 12.0.squareRoot())
+        for value: Float in [1, 1e18, 1e19, 2e19, 1e30, 1.4e37, 1.5e37, 3e37, largest] {
+            let frame = [Float](repeating: value, count: 24)
+            // Every class sums two bins: 2v.
+            let unscaled = Float(min(2 * Double(value), Double(largest)))
+            #expect(try chroma(frame) == [Float](repeating: 1, count: 12), "\(value) under .max")
+            #expect(try chroma(frame, ChromaFold(normalization: .l1)) == [Float](repeating: Float(1.0 / 12.0), count: 12), "\(value) under .l1")
+            expectClose(try chroma(frame, ChromaFold(normalization: .l2)), [Float](repeating: root, count: 12), .relative(1e-7), "\(value) under .l2")
+            #expect(try chroma(frame, ChromaFold(normalization: .none)) == [Float](repeating: unscaled, count: 12), "\(value) under .none")
+            #expect(try chroma(frame, ChromaFold(normalization: HalvingChromaNormalization())) == [Float](repeating: 0.5, count: 12), "\(value) halved")
+        }
+    }
+
+    /// A-17, B-13 (a) and A:B-11: the public norms returned +∞ for finite values, and the L2 norm of twelve least
+    /// subnormals was 0. The functions the stock normalisations make are finite for every finite frame.
+    @Test func theStockNormsAreFiniteForEveryFiniteFrame() {
+        let sum = L1ChromaNormalization().makeNorm(), length = L2ChromaNormalization().makeNorm()
+        let largest = MaximumChromaNormalization().makeNorm(), unit = UnscaledChromaNormalization().makeNorm()
+        func norm(_ function: any ChromaNormFunction, _ values: [Double]) -> Double {
+            values.withUnsafeBufferPointer { function.norm(of: $0) }
+        }
+        /// Within 10⁻¹⁵ of `exact` where that is a normal number, the largest double beyond the range, positive below it.
+        func agrees(_ actual: Double, _ exact: Double) -> Bool {
+            if exact.isInfinite { return actual == .greatestFiniteMagnitude }
+            if exact < .leastNormalMagnitude { return actual > 0 && actual.isFinite }
+            return abs(actual - exact) <= 1e-15 * exact
+        }
+        for value in [Double.greatestFiniteMagnitude, .leastNonzeroMagnitude, Double(Float.leastNonzeroMagnitude), 1e200, 1e-200, 2e19] {
+            let frame = [Double](repeating: value, count: 12)
+            let l1 = norm(sum, frame), l2 = norm(length, frame), max = norm(largest, frame), one = norm(unit, frame)
+            print("measured D6 norms of twelve \(value): l1 \(l1), l2 \(l2), max \(max), none \(one)")
+            #expect(l1.isFinite && l2.isFinite && max.isFinite && one == 1, "twelve \(value): \(l1), \(l2), \(max), \(one)")
+            #expect(agrees(l1, 12 * value) && agrees(l2, value * 12.0.squareRoot()) && agrees(max, value), "twelve \(value): \(l1), \(l2), \(max)")
+        }
+        // Twelve least subnormals of single precision: their Euclidean length is no longer 0.
+        let tiny = norm(length, [Double](repeating: Double(Float.leastNonzeroMagnitude), count: 12))
+        expectClose(tiny, 4.85e-45, .relative(1e-3), "twelve least subnormals of Float under .l2")
+        let row = (0 ..< 12).map(Double.init)
+        #expect(norm(sum, row) == 66 && norm(largest, row) == 11 && norm(unit, row) == 1)
+        expectClose(norm(length, row), 506.0.squareRoot(), .relative(1e-15), "the row 0 … 11 under .l2")
+    }
+
+    /// BL-5: a threshold or a floor beyond the range of `Float` became +∞, and every frame twelve zeros. Both are used as
+    /// the doubles they are.
+    @Test func aThresholdAndAFloorBeyondSinglePrecisionAreUsedAsTheyAre() throws {
+        let three = [Float](repeating: .greatestFiniteMagnitude, count: 36), two = [Float](repeating: .greatestFiniteMagnitude, count: 24)
+        // Class sums of 3 · 3.4·10³⁸ ≈ 1.02·10³⁹ pass a threshold and a floor of 10³⁹; those of 6.8·10³⁸ do not.
+        #expect(try chroma(three, ChromaFold(threshold: 1e39)) == [Float](repeating: 1, count: 12))
+        #expect(try chroma(three, ChromaFold(floor: 1e39)) == [Float](repeating: 1, count: 12))
+        #expect(try chroma(two, ChromaFold(threshold: 1e39)) == [Float](repeating: 0, count: 12))
+        #expect(try chroma(two, ChromaFold(floor: 1e39)) == [Float](repeating: 0, count: 12))
+        try Pipeline { ChromaCQT(threshold: .greatestFiniteMagnitude, to: HeatmapFeed()) }.run(on: TestSignal.silence(count: 4_096), format: format)
+    }
+
+    /// D6: a normalisation is made into its function when the plan is compiled, on the control context. A refusal of
+    /// its own is the step's, at that time; a function that allocates when it is made runs without allocating.
+    @Test func aNormalisationIsMadeIntoItsFunctionWhenThePlanIsCompiled() throws {
+        let refusal = errorMessage { _ = try lowered(Pipeline { frames([Float](repeating: 1, count: 24)); ChromaFold(normalization: RefusingChromaNormalization()) }) }
+        #expect(refusal?.contains("Invalid parameter normalization") == true && refusal?.contains("makes no norm") == true, "\(refusal ?? "lowered")")
+        let weighed = CountingSink<Chroma>()
+        try expectNoAllocationsRunning(Pipeline {
+            ConstantQ(fmin: .midiNote(36), octaves: 6, binsPerOctave: 12, gamma: 5, hop: 128); Magnitude(); ChromaFold(normalization: WeighingChromaNormalization()); Emit(to: weighed)
+        })
+        #expect(weighed.frames > 3_900)
     }
 
     // MARK: Attach-time checks
@@ -223,6 +332,62 @@ struct ChromaTests {
         #expect(refusal(Pipeline { FixedFrames<Magnitudes>(values); ChromaFold() })?.contains("ChromaFold needs the bins of a constant-Q spectrum") == true)
         let linear = FixedFrames<Magnitudes>(values, scope: .spectral(frameSize: 58, hopSize: 16, axis: .linearFrequency(binCount: 30, nyquist: 24_000)))
         #expect(refusal(Pipeline { linear; ChromaFold() })?.contains("no constant-Q axis") == true)
+    }
+
+    // MARK: The axis the fold can use (fix cycle 1 of M5c, D5)
+
+    /// A-14, A-15 and B-12 (1), (3): bins per octave near `Int.max` stopped the process in the suggestion of the refusal,
+    /// a multiple of 12 above 1 200 attached, and an axis of `Int.max` bins never finished attaching. The fold refuses,
+    /// before anything is computed from them, bins per octave beyond 1 200 and more bins than 32 octaves of them.
+    @Test func anAxisTheFoldCannotUseIsRefusedAtOnce() throws {
+        func attach(binsPerOctave: Int, binCount: Int = 24) -> String? {
+            let frames = FixedFrames<Magnitudes>(
+                [Float](repeating: 1, count: binCount),
+                scope: .spectral(frameSize: 4_096, hopSize: 512, axis: .constantQ(minimumFrequency: noteFrequency(36), binsPerOctave: binsPerOctave, binCount: binCount)))
+            return errorMessage { let _: [[Float]] = try Pipeline { frames; ChromaFold() }.process(TestSignal.silence(count: 512), format: mono48) }
+        }
+        for binsPerOctave in [Int.max, Int.max - 6, Int.max - 7, 1_212, 1_201] {
+            let message = attach(binsPerOctave: binsPerOctave)
+            #expect(message?.contains("Invalid parameter binsPerOctave") == true && message?.contains("the nearest is 1200") == true, "\(binsPerOctave): \(message ?? "attached")")
+        }
+        #expect(attach(binsPerOctave: 1_200) == nil)
+        // 32 octaves of 12 bins are 384: one bin more is refused.
+        let long = attach(binsPerOctave: 12, binCount: 385)
+        #expect(long?.contains("Unsupported configuration") == true && long?.contains("384 bins") == true && long?.contains("has 385") == true, "\(long ?? "attached")")
+        #expect(attach(binsPerOctave: 12, binCount: 384) == nil)
+        // The check on its own, for counts no test allocates.
+        let context = try lowering()
+        func checked(_ binsPerOctave: Int, _ binCount: Int) -> DSPError? {
+            do throws(DSPError) {
+                try ChromaFold.checkAxis(binsPerOctave: binsPerOctave, binCount: binCount, in: context)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        for (binsPerOctave, binCount) in [(12, Int.max), (1_200, 38_401)] {
+            let error = checked(binsPerOctave, binCount)
+            if case .unsupportedConfiguration? = error {} else { Issue.record("\(binsPerOctave) per octave, \(binCount) bins: \(String(describing: error))") }
+        }
+        #expect(checked(1_200, 38_400) == nil)
+    }
+
+    /// A-13 and B-12 (2): an axis from a lowest frequency below 440 · 2⁻¹⁰⁷⁵ Hz stopped the process: the ratio to 440 Hz
+    /// rounded to 0, and the class of −∞ trapped. Below a normal ratio the class is now found from a difference of
+    /// logarithms.
+    @Test func theLowestBinOfAnyPositiveFrequencyHasAClass() throws {
+        let cases: [(frequency: Double, classes: [Int32])] = [
+            (.leastNonzeroMagnitude, [0, 1, 2, 3]),
+            (440 * .leastNormalMagnitude, [9, 10, 11, 0]),
+            ((440 * Double.leastNormalMagnitude).nextDown, [9, 10, 11, 0]),
+            (.greatestFiniteMagnitude, [0, 1, 2, 3]),
+        ]
+        for (frequency, classes) in cases {
+            let found = ChromaFold.pitchClasses(minimumFrequency: frequency, binsPerOctave: 12, binCount: 4)
+            #expect(found == classes, "\(frequency) Hz: \(found)")
+        }
+        let folded = try chroma([Float](repeating: 1, count: 24), fmin: .leastNonzeroMagnitude, ChromaFold(normalization: .none))
+        #expect(folded == [Float](repeating: 2, count: 12), "\(folded)")
     }
 
     // MARK: Order (O-7), both tiers
@@ -307,7 +472,7 @@ struct ChromaTests {
     // MARK: Cold start, latency, the real-time audit (STG-1, RT-7)
 
     @Test func theNodeKeepsNothingAndAddsNoDelay() throws {
-        let node = try ChromaFoldNode(classes: [0, 5, 11, 40, -3], threshold: 0, floor: 1e-10, normalization: MaximumChromaNormalization())
+        let node = try ChromaFoldNode(classes: [0, 5, 11, 40, -3], threshold: 0, floor: 1e-10, function: MaximumChromaNormalization().makeNorm())
         #expect(node.latencyFrames == 0 && node.settlingFrames == 0 && ChromaFoldNode.classCount == 12)
         // After a cold start the chroma are those of a fresh stream: what there is to forget is the transform's.
         let noise = TestSignal.whiteNoise(count: 9_000, seed: 77, amplitude: 0.5)
@@ -330,5 +495,9 @@ struct ChromaTests {
         let scaled = CountingSink<Chroma>()
         try expectNoAllocationsRunning(Pipeline { STFT(frame: 4_096, hop: 512); Magnitude(); ConstantQScale(fmin: .hertz(440), octaves: 5, binsPerOctave: 12); ChromaFold(); Emit(to: scaled) })
         #expect(scaled.frames > 990)
+        // Loud input (fix cycle 1 of M5c, D6): the noise times 2¹⁰⁰ through the recipe.
+        let loudFeed = HeatmapFeed(history: 64)
+        try expectNoAllocationsRunning(Pipeline { Gain(.linear(0x1p100), ramp: 0); ChromaCQT(to: loudFeed) })
+        #expect(loudFeed.columnCount == 64)
     }
 }

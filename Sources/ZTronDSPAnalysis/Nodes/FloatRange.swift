@@ -81,6 +81,29 @@ extension FloatScaling {
         }
     }
 
+    /// Whether the sum of `count` values (`vDSP_sve`) is finite: false where a value is ±∞ or NaN, and also where finite
+    /// values add up beyond the range, which costs a caller that computes again on false only that pass. It allocates
+    /// nothing and takes no lock.
+    static func sumIsFinite(_ values: UnsafePointer<Float>, count: Int) -> Bool {
+        var sum: Float = 0
+        vDSP_sve(values, 1, &sum, vDSP_Length(count))
+        return sum.isFinite
+    }
+
+    /// Every one of `count` values that is not finite replaced by the value at its index in `replacements`: what a
+    /// computation done again, scaled, gives for the values that left the range, while every finite value keeps its
+    /// bits. It allocates nothing and takes no lock.
+    #if ZTRONDSP_PERF_ANNOTATIONS
+    @_noAllocation @_noLocks
+    #endif
+    static func replaceNonFinite(in values: UnsafeMutablePointer<Float>, from replacements: UnsafePointer<Float>, count: Int) {
+        var index = 0
+        while index < count {
+            if !values[index].isFinite { values[index] = replacements[index] }
+            index &+= 1
+        }
+    }
+
     /// The magnitudes of `count` bins by `vDSP_zvabs`, whose squares overflow single precision for parts from about
     /// 1.3 · 10¹⁹ on: there it gives NaN, not +∞ (measured on the simulator, CR-040). So where the sum of the
     /// magnitudes is not finite, every magnitude that is not finite is formed again in double precision. It allocates

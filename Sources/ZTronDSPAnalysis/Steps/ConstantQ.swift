@@ -19,24 +19,31 @@ import ZTronDSPCore
 ///   above 0 hertz the transform is variable-Q: the low atoms are shorter, and so is the
 ///   delay.
 /// - A sine at the centre of a bin reads its own amplitude in that bin.
+/// - A signal up to ±`Float.greatestFiniteMagnitude` gives finite coefficients: an octave frame
+///   whose coefficients would leave the range of single precision is transformed again, scaled
+///   by a power of two, and a coefficient beyond the range is ±`Float.greatestFiniteMagnitude`
+///   (NUM-1, CR-040 item 1).
 /// - Frame `n` is centred on sample `n · hop`, with the signal taken as zero before it
 ///   starts, and its time is the time of that sample. A frame is complete when the longest
 ///   atom has seen its last sample: the step's latency is half the longest atom, plus what
 ///   the strategy's filters delay the signal by. It is declared, so everything downstream
 ///   knows it (REAL-5); in real time `gamma` is the lever on it.
 /// - `strategy` is how the transform is computed (§5.3). Under `.multirateSparseKernel` the
-///   hop must be a multiple of `2^(octaves − 1)`: another hop is refused when the pipeline is
-///   attached, with the nearest hops that are (O-17). So are bins that reach the Nyquist
-///   frequency at the step's position, and what else the strategy cannot compute.
+///   hop must be a multiple of `2^(octaves − 1)` and at most 2²⁴, so the bins span at most 25
+///   octaves (O-17, CR-041 item 1): another hop is refused when the pipeline is attached, with
+///   the nearest hops that are, each of them legal; more octaves are refused with no hop. So
+///   are bins that reach the Nyquist frequency at the step's position, and what else the
+///   strategy cannot compute.
 /// - `sparsity` is the share of a kernel row's summed magnitude that may be dropped; no row
 ///   loses more than 0.1 % of its energy, whatever it is set to.
 /// - A multichannel signal is reduced by `channels` (MIC-6).
 /// - Equal `ConstantQ`s at one position, in different taps, are computed once (F5).
 ///
 /// The transform has no inverse here (§6.13). Switched off, it suspends the rest of its branch
-/// (ACT-3). An immutable value, usable on any thread. Its strategy is kept boxed (`AnyStrategy`):
-/// creating one, and reading `strategy`, allocate when the strategy is larger than three words, as
-/// the stock one is. `lower(_:)` runs on the control context and may allocate.
+/// (ACT-3). An immutable value. It and every member of it are usable on any thread, but
+/// `lower(_:)`, which runs on the control context and may allocate. Its strategy is kept boxed
+/// (`AnyStrategy`): creating one, and reading `strategy`, allocate when the strategy is larger
+/// than three words, as the stock one is; no other member allocates.
 public struct ConstantQ: PipelineStage {
     /// Audio samples.
     public typealias Input = Samples

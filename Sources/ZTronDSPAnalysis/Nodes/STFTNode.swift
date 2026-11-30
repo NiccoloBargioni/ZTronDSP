@@ -5,10 +5,13 @@ import ZTronDSPCore
 // locks or logs after its initialiser returns; loops are `while` loops (RT-2, CR-002).
 
 /// Brings the channels of a block to the one sequence a framing step reads: one channel as it
-/// is, or the mean of all of them.
+/// is, or the mean of all of them, formed so that channels near the largest float give their
+/// mean, not +∞.
 final class ChannelMixer {
     private let channel: Int?
     private let scratch: AlignedBuffer<Float>?
+    /// The mean formed again, scaled, where the sum of the channels left the range (NUM-1).
+    private let remixed: AlignedBuffer<Float>?
     /// The most frames one call of `sequence` takes.
     let chunk: Int
 
@@ -18,16 +21,18 @@ final class ChannelMixer {
         if channel == nil, channelCount > 1 {
             chunk = max(maximumFrames, 1)
             scratch = try AlignedBuffer<Float>(count: chunk)
+            remixed = try AlignedBuffer<Float>(count: chunk)
         } else {
             chunk = Int.max
             scratch = nil
+            remixed = nil
         }
     }
 
     /// `count` frames of `block` from `start` on, as one sequence. Valid until the next call.
     func sequence(of block: AudioBlock, from start: Int, count: Int) -> UnsafePointer<Float> {
         if let channel { return UnsafePointer(block.channel(channel) + start) }
-        guard let scratch, block.channelCount > 1 else { return UnsafePointer(block.channel(0) + start) }
+        guard let scratch, let remixed, block.channelCount > 1 else { return UnsafePointer(block.channel(0) + start) }
         let mix = scratch.baseAddress
         let length = vDSP_Length(count)
         vDSP_vadd(block.channel(0) + start, 1, block.channel(1) + start, 1, mix, 1, length)
@@ -38,6 +43,23 @@ final class ChannelMixer {
         }
         var scale = 1 / Float(block.channelCount)
         vDSP_vsmul(mix, 1, &scale, mix, 1, length)
+        if !FloatScaling.sumIsFinite(mix, count: count) {
+            // Channels whose sum left the range of single precision. Their mean is formed again from every channel times
+            // 2^−k, 2^k at least the channel count, so that no partial sum can leave it, and scaled back, saturating (NUM-1,
+            // CR-040 item 1); it replaces only the means that are not finite, and every finite one keeps its bits.
+            let k = Int.bitWidth - (block.channelCount - 1).leadingZeroBitCount
+            let again = remixed.baseAddress
+            var down = Float(sign: .plus, exponent: -k, significand: 1)
+            vDSP_vsmul(block.channel(0) + start, 1, &down, again, 1, length)
+            var other = 1
+            while other < block.channelCount {
+                vDSP_vsma(block.channel(other) + start, 1, &down, again, 1, again, 1, length)
+                other &+= 1
+            }
+            vDSP_vsmul(again, 1, &scale, again, 1, length)
+            FloatScaling.scale(again, byPowerOfTwo: k, into: again, count: count)
+            FloatScaling.replaceNonFinite(in: mix, from: again, count: count)
+        }
         return UnsafePointer(mix)
     }
 }

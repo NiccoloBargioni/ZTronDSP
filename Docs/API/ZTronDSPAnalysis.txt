@@ -545,7 +545,8 @@ swift.method           Cepstrum.inversionConditions(in:) : func inversionConditi
 swift.method           Cepstrum.inversionRoundTrip(in:) : func inversionRoundTrip(in context: InversionContext) throws(DSPError) -> InversionRoundTrip?
 swift.method           Cepstrum.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           ChromaFold.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
-swift.method           ChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
+swift.method           ChromaNormFunction.norm(of:) : func norm(of classes: UnsafeBufferPointer<Double>) -> Double
+swift.method           ChromaNormalization.makeNorm() : func makeNorm() throws(DSPError) -> any ChromaNormFunction
 swift.method           ConstantQ.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           ConstantQGeometry.atomLength(ofBin:) : func atomLength(ofBin bin: Int) -> Int
 swift.method           ConstantQGeometry.frequency(ofBin:) : func frequency(ofBin bin: Int) -> Double
@@ -584,15 +585,15 @@ swift.method           InvertibleStage.inversionConditions(in:) : func inversion
 swift.method           InvertibleStage.inversionReport(for:sampleRate:) : func inversionReport(for samples: [Float]? = nil, sampleRate: Double = 48_000) async throws(DSPError) -> InversionReport
 swift.method           InvertibleStage.inversionReport(for:sampleRate:after:) : func inversionReport<Domain>(for samples: [Float]? = nil, sampleRate: Double = 48_000, after upstream: Pipeline<Samples, Domain>) async throws(DSPError) -> InversionReport where Domain : SignalDomain
 swift.method           InvertibleStage.inversionRoundTrip(in:) : func inversionRoundTrip(in context: InversionContext) throws(DSPError) -> InversionRoundTrip?
-swift.method           L1ChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
-swift.method           L2ChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
+swift.method           L1ChromaNormalization.makeNorm() : func makeNorm() -> any ChromaNormFunction
+swift.method           L2ChromaNormalization.makeNorm() : func makeNorm() -> any ChromaNormFunction
 swift.method           Level.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           Lifter.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           Magnitude.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           MaskFunction.mask(_:against:margin:floor:into:count:) : func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, margin: Float, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int)
 swift.method           MaskStrategy.makeMask(binCount:) : func makeMask(binCount: Int) throws(DSPError) -> any MaskFunction
 swift.method           MaskStrategy.validate() : func validate() throws(DSPError)
-swift.method           MaximumChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
+swift.method           MaximumChromaNormalization.makeNorm() : func makeNorm() -> any ChromaNormFunction
 swift.method           MedianFilter.process(_:into:) : func process(_ frame: UnsafePointer<Float>, into medians: UnsafeMutablePointer<Float>)
 swift.method           MedianFilter.reset() : func reset()
 swift.method           MedianStrategy.filter(_:rowCount:kernel:along:crossovers:checkpoint:) : func filter(_ values: [Float], rowCount: Int, kernel: Int, along axis: MedianAxis, crossovers: CrossoverTable = .shipped, checkpoint: BackgroundWork.Checkpoint? = nil) throws(DSPError) -> [Float]
@@ -657,7 +658,7 @@ swift.method           Tempogram.lower(_:) : func lower(_ context: inout Lowerin
 swift.method           TempogramMethod.makeTransform(window:featureRate:range:) : func makeTransform(window: Int, featureRate: Double, range: ClosedRange<Double>) throws(DSPError) -> any TempogramTransform
 swift.method           TempogramTransform.transform(_:into:) : func transform(_ segment: UnsafePointer<Float>, into column: UnsafeMutablePointer<Float>)
 swift.method           UnitPeakMelNormalization.gain(lowerEdge:center:upperEdge:) : func gain(lowerEdge: Double, center: Double, upperEdge: Double) -> Double
-swift.method           UnscaledChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
+swift.method           UnscaledChromaNormalization.makeNorm() : func makeNorm() -> any ChromaNormFunction
 swift.method           Upsample.inversionConditions(in:) : func inversionConditions(in context: InversionContext) throws(DSPError) -> [InversionCondition]   [extends ZTronDSPDesign]
 swift.method           Upsample.inversionRoundTrip(in:) : func inversionRoundTrip(in context: InversionContext) throws(DSPError) -> InversionRoundTrip?   [extends ZTronDSPDesign]
 swift.method           VDSPFFTBackend.makePlan(length:) : func makePlan(length: Int) throws(DSPError) -> any FFTPlan
@@ -926,6 +927,7 @@ swift.property         WindowAnalysis.spectrumBinStep : let spectrumBinStep: Dou
 swift.property         WindowAnalysis.tailLimit : let tailLimit: WindowAnalysis.TailLimit?
 swift.property         WindowAnalysis.trailingEdgeValue : let trailingEdgeValue: Double
 swift.property         WindowAnalysis.window : let window: String
+swift.protocol         ChromaNormFunction : protocol ChromaNormFunction : AnyObject
 swift.protocol         ChromaNormalization : protocol ChromaNormalization : Hashable, Sendable
 swift.protocol         ConstantQStrategy : protocol ConstantQStrategy : Hashable, Sendable
 swift.protocol         ContextDependentStep : protocol ContextDependentStep : StageValue

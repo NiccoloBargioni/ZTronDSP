@@ -109,6 +109,45 @@ struct ConstantQScheduleTests {
         #expect(throws: DSPError.self) { _ = try HalfBandDecimator(taps: []) }
     }
 
+    // MARK: Head-room (fix cycle 1 of M5c, D3)
+
+    /// D3 (B-7): the head-room of the decimators. Every partial sum of a decimator is at most ℓ1(h) times the largest
+    /// magnitude of its input, and that input at most ℓ1(g_{d−1}) times the largest magnitude of the signal, g_{d−1}
+    /// being the cascade of the decimators above it (h convolved with its copies upsampled by 2, 4, …). The first
+    /// decimator's taps are h times 2^−headroom, so the bound of the decimator at depth d is
+    /// ℓ1(h) · ℓ1(g_{d−1}) · 2^−headroom: below 1, no partial sum reaches the largest float for any finite signal.
+    @Test func theDecimatorsBelowTheTopHaveHeadRoomForEveryFiniteInput() throws {
+        let taps = try HalfBand.taps().map { Double(Float($0)) }
+        let l1h = taps.reduce(0) { $0 + abs($1) }
+        let factor = pow(2, -Double(ConstantQNode.headroom))
+        var cascade: [Double] = [1]   // g_0: the signal itself
+        var worst = 0.0
+        for depth in 1 ... 12 {
+            let l1g = cascade.reduce(0) { $0 + abs($1) }
+            let bound = l1h * l1g * factor
+            worst = max(worst, bound)
+            print("headroom d=\(depth) l1h=\(l1h) cascade=\(l1g) bound=\(bound)")
+            #expect(bound < 1 - 1e-3, "the decimator at depth \(depth): \(bound)")
+            // g_d = g_{d−1} convolved with h upsampled by 2^(d−1).
+            let spacing = 1 << (depth - 1)
+            var next = [Double](repeating: 0, count: cascade.count + (taps.count - 1) * spacing)
+            next.withUnsafeMutableBufferPointer { target in
+                cascade.withUnsafeBufferPointer { source in
+                    for (tap, value) in taps.enumerated() where value != 0 {
+                        let offset = tap * spacing
+                        var index = 0
+                        while index < source.count {
+                            target[offset + index] += value * source[index]
+                            index += 1
+                        }
+                    }
+                }
+            }
+            cascade = next
+        }
+        print("measured D3 head-room 2^-\(ConstantQNode.headroom): the largest bound \(worst), ℓ1(h) \(l1h), \(taps.count) taps")
+    }
+
     // MARK: The hops (O-17)
 
     @Test func theHopHalvesFromOctaveToOctaveAndAHopThatCannotIsRefusedWithTheNearestThatCan() throws {
@@ -153,6 +192,96 @@ struct ConstantQScheduleTests {
         #expect(failure(ConstantQ(hop: 448)) == nil && failure(ConstantQ(hop: 512)) == nil)
         #expect(failure(ConstantQ(octaves: 8, hop: 448)) != nil && failure(ConstantQ(octaves: 6, hop: 96)) == nil)
         #expect(failure(ConstantQ(hop: 0)) != nil && failure(ConstantQ(hop: -512)) != nil)
+    }
+
+    // MARK: The hops at the ends of `Int` (fix cycle 1 of M5c, D1)
+
+    /// The parameter and the reason of the `invalidParameter` an expression throws; `nil` when it throws nothing or
+    /// another error.
+    private func refused(_ body: () throws -> Void) -> (parameter: String, reason: String)? {
+        do {
+            try body()
+            return nil
+        } catch let error as DSPError {
+            guard case .invalidParameter(_, let parameter, let reason) = error else { return nil }
+            return (parameter, reason)
+        } catch {
+            return nil
+        }
+    }
+
+    /// The hops a refusal names: the integers after "the nearest is" or "the nearest are".
+    private func nearestHops(in reason: String) -> [Int] {
+        for marker in ["the nearest is ", "the nearest are "] {
+            guard let range = reason.range(of: marker) else { continue }
+            return reason[range.upperBound...].split { !$0.isNumber }.compactMap { Int($0) }
+        }
+        return []
+    }
+
+    /// A-4: a hop within 2^(octaves − 1) of `Int.max` stopped the process in the message of the divisibility check, at
+    /// every entry that makes a schedule. The bound on the hop now comes first.
+    @Test func everyEntryRefusesAHopNearTheEndOfIntWithATypedError() throws {
+        let geometry = try ConstantQGeometry(minimumFrequency: noteFrequency(24), octaves: 7, sampleRate: 48_000)
+        let strategy = MultirateSparseKernelStrategy()
+        let feed = HeatmapFeed()
+        let silence = TestSignal.silence(count: 64)
+        for hop in [Int.max, Int.max - 1, Int.max - 62, Int.max - 63, 16_777_217, 16_777_280, 0, -1, Int.min] {
+            let entries: [(String, (parameter: String, reason: String)?)] = [
+                ("ConstantQSchedule", refused { _ = try ConstantQSchedule(geometry: geometry, hop: hop, filterLength: 53) }),
+                ("latency", refused { _ = try strategy.latency(of: geometry, hop: hop, window: .hann, sparsity: 0.01) }),
+                ("makeNode", refused {
+                    _ = try strategy.makeNode(
+                        of: geometry, hop: hop, window: .hann, sparsity: 0.01, channel: nil, channelCount: 1, maximumBlockFrames: 512)
+                }),
+            ]
+            for (entry, refusal) in entries {
+                #expect(refusal?.parameter == "hop", "\(entry), hop \(hop): \(refusal?.reason ?? "not refused")")
+            }
+            let attached: [(String, String?)] = [
+                ("ConstantQ(hop:)", errorMessage { try Pipeline { ConstantQ(hop: hop) }.run(on: silence, format: mono48) }),
+                (".constantQ(hop:)", errorMessage { try Pipeline().constantQ(hop: hop).run(on: silence, format: mono48) }),
+                ("ChromaCQT(hop:to:)", errorMessage { try Pipeline { ChromaCQT(hop: hop, to: feed) }.run(on: silence, format: mono48) }),
+                (".chromaCQT(hop:to:)", errorMessage { try Pipeline().chromaCQT(hop: hop, to: feed).run(on: silence, format: mono48) }),
+            ]
+            for (entry, message) in attached {
+                #expect(message?.contains("Invalid parameter hop") == true, "\(entry), hop \(hop): \(message ?? "attached")")
+            }
+        }
+    }
+
+    /// A-5, B-5 and audit A's G5: every hop a refusal names is legal. Above 2²⁴ the hop is told 2²⁴; from 26 octaves on
+    /// no hop exists, and the refusal names the octaves and no hop.
+    @Test func everyHopAnErrorNamesIsAccepted() throws {
+        let cases: [(octaves: Int, hops: [Int])] = [
+            (7, [500, 1_000, 100, 63, 1, 0, -1, Int.min, 16_777_217, 16_777_280, Int.max - 63, Int.max]), (3, [502]), (1, [0]),
+        ]
+        for (octaves, hops) in cases {
+            let geometry = try ConstantQGeometry(minimumFrequency: noteFrequency(24), octaves: octaves, sampleRate: 48_000)
+            for hop in hops {
+                let refusal = refused { _ = try ConstantQSchedule(geometry: geometry, hop: hop, filterLength: 53) }
+                let named = nearestHops(in: refusal?.reason ?? "")
+                #expect(refusal?.parameter == "hop" && !named.isEmpty, "\(octaves) octaves, hop \(hop): \(refusal?.reason ?? "accepted")")
+                for legal in named {
+                    let again = errorMessage { _ = try ConstantQSchedule(geometry: geometry, hop: legal, filterLength: 53) }
+                    #expect(again == nil, "\(octaves) octaves, hop \(hop) names \(legal): \(again ?? "")")
+                }
+            }
+        }
+        // 25 octaves: the step is 2²⁴, the longest hop, which is legal.
+        let deepest = try ConstantQGeometry(minimumFrequency: 5e-4, octaves: 25, binsPerOctave: 1, sampleRate: 48_000)
+        #expect(errorMessage { _ = try ConstantQSchedule(geometry: deepest, hop: 1 << 24, filterLength: 53) } == nil)
+        let latency = try MultirateSparseKernelStrategy().latency(of: deepest, hop: 1 << 24, window: .hann, sparsity: 0.01)
+        #expect(latency >= 0)
+        let below = refused { _ = try ConstantQSchedule(geometry: deepest, hop: (1 << 24) - 1, filterLength: 53) }
+        #expect(below?.parameter == "hop" && nearestHops(in: below?.reason ?? "") == [1 << 24], "\(below?.reason ?? "accepted")")
+        // 26 octaves: no hop exists.
+        let tooDeep = try ConstantQGeometry(minimumFrequency: 2e-4, octaves: 26, binsPerOctave: 1, sampleRate: 48_000)
+        for hop in [512, 1 << 24, 1 << 25] {
+            let refusal = refused { _ = try ConstantQSchedule(geometry: tooDeep, hop: hop, filterLength: 53) }
+            let reason = refusal?.reason ?? ""
+            #expect(refusal?.parameter == "octaves" && reason.contains("no hop exists") && !reason.contains("nearest"), "hop \(hop): \(reason)")
+        }
     }
 
     // MARK: Alignment (WP-522b)

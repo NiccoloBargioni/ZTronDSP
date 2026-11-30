@@ -299,6 +299,29 @@ struct ConstantQStabilityTests {
         }
     }
 
+    /// BL-4 (hazard 3 of `sparse-kernel-product.md`) and B-7: every fixture of the library scaled to the largest float,
+    /// through the transform the test above runs. The mitigations: the head-room of the first decimator, and the octave
+    /// frame transformed again, scaled, where its coefficients are not finite.
+    @Test func theTransformOfEveryStressSignalAtTheLargestFloatIsFinite() throws {
+        let step = ConstantQ(fmin: .hertz(220), octaves: 5, binsPerOctave: 12, hop: 256)
+        for fixture in StressFixture.signals(count: 16_384) {
+            let peak = fixture.samples.reduce(Float(0)) { max($0, abs($1)) }
+            // Each sample times gFM / its largest magnitude, formed in double precision and rounded once: silence stays.
+            let factor = peak > 0 ? Double(Float.greatestFiniteMagnitude) / Double(peak) : 1
+            let loud = fixture.samples.map { Float(Double($0) * factor) }
+            let sink = try complexFrames(of: Pipeline { step }, on: loud, format: mono48, blockSize: 480)
+            let bad = sink.reals.reduce(0) { $0 + $1.filter { !$0.isFinite }.count } + sink.imaginaries.reduce(0) { $0 + $1.filter { !$0.isFinite }.count }
+            var largest = 0.0
+            for (real, imaginary) in zip(sink.reals, sink.imaginaries) {
+                for index in real.indices where real[index].isFinite && imaginary[index].isFinite {
+                    largest = max(largest, hypot(Double(real[index]), Double(imaginary[index])))
+                }
+            }
+            print("measured D3 stress at the largest float: \(fixture.name): \(sink.frameCount) frames, \(bad) values not finite, the largest magnitude \(largest)")
+            #expect(sink.frameCount > 50 && bad == 0, "\(fixture.name): \(bad) values not finite (NUM-1)")
+        }
+    }
+
     /// NUM-1 where the signal enters (register audit, WP-905c): a sample that is not a number is
     /// replaced by 0 before any octave sees it. The frames of `StressFixture.nonFiniteSignal` are
     /// numbers, and are those of the same signal with its non-finite samples replaced, bit for

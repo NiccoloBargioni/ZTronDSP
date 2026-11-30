@@ -154,6 +154,31 @@ struct STFTTests {
         #expect(refused?.contains("one Tap per channel") == true, "\(refused ?? "no error")")
     }
 
+    /// B-7, its mixdown half: channels near the largest float added up to ±∞ before their mean was formed. Where the
+    /// sum of the mean is not finite, the mean is formed again from every channel times 2^−k and scaled back.
+    @Test func aMixdownOfChannelsNearTheLargestFloatIsTheirMean() throws {
+        typealias Magnitudes = Spectrum<LinearFrequency, MagnitudeValues>
+        let largest = Float.greatestFiniteMagnitude, count = 4_096
+        func frames(_ channels: [[Float]]) throws -> CollectingSink<Magnitudes> {
+            let sink = CollectingSink<Magnitudes>()
+            try run(Pipeline { STFT(frame: 1_024, hop: 256); Magnitude(); Emit(to: sink) }, channels: channels,
+                    format: SignalFormat(sampleRate: 48_000, channelCount: channels.count))
+            return sink
+        }
+        let cases: [(name: String, values: [Float], mean: Float)] = [
+            ("two channels of +gFM", [largest, largest], largest),
+            ("+gFM and +gFM/2", [largest, largest / 2], Float(0.75 * Double(largest))),
+            ("three channels of -gFM", [-largest, -largest, -largest], -largest),
+        ]
+        for (name, values, mean) in cases {
+            let mixed = try frames(values.map { [Float](repeating: $0, count: count) })
+            let one = try frames([[Float](repeating: mean, count: count)])
+            let bad = mixed.reals.reduce(0) { $0 + $1.filter { !$0.isFinite }.count }
+            print("measured D3 mixdown \(name): \(mixed.frameCount) frames, \(bad) magnitudes not finite, equal to one channel of \(mean): \(mixed.reals == one.reals)")
+            #expect(mixed.frameCount > 10 && mixed.frameCount == one.frameCount && mixed.reals == one.reals, "\(name): the frames of one channel of \(mean)")
+        }
+    }
+
     // MARK: Attach-time checks (O-17, WIN-3)
 
     @Test func illegalValuesAreRefusedWhenThePipelineIsAttachedWithTheStageInTheError() throws {
@@ -334,6 +359,12 @@ struct STFTTests {
             Tap { STFT(frame: 1_024, hop: 256, window: .kaiser(beta: 8), paddedTo: 4_096, normalization: .power, alignment: .centered); Emit(to: loudCentered) }
         })
         #expect(loud.frames > 990 && loudCentered.frames > 1_990)
+        // Three channels near the largest float (fix cycle 1 of M5c, D3): the frames of each block whose sum overflows
+        // are mixed again (ConstantQTests.theNodeRunsWithoutAllocating shows that every block holds some).
+        let loudMixed = CountingSink<ComplexSpectrum>()
+        try expectNoAllocationsRunning(Pipeline { Gain(.linear(Double(Float.greatestFiniteMagnitude)), ramp: 0); STFT(frame: 480, hop: 160, channels: .mixdown); Emit(to: loudMixed) },
+                                       format: SignalFormat(sampleRate: 48_000, channelCount: 3), blockSize: 441)
+        #expect(loudMixed.frames > 2_700)
     }
 }
 
