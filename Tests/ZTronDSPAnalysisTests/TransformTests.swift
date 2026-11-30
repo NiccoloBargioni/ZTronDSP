@@ -107,6 +107,78 @@ struct TransformTests {
         #expect(message?.contains("960") == true && message?.contains("1024") == true, "\(message ?? "no error")")
     }
 
+    /// D2.3 (A-NB20): the backend and the plans take at most 2²⁴ points, by arithmetic; the
+    /// arithmetic rule of the fast lengths itself does not change.
+    @Test func theBackendAndThePlansTakeAtMostTwoToTheTwentyFour() {
+        let backend = VDSPFFTBackend()
+        #expect(backend.supports(length: 1 << 24) && backend.supports(length: 15 << 20), "2²⁴ and the fast lengths below it")
+        #expect(!backend.supports(length: 1 << 25) && !backend.supports(length: 5 << 22) && !backend.supports(length: 3 << 23) && !backend.supports(length: 1 << 40))
+        #expect(DSP.isFastLength(1 << 25) && DSP.isFastLength(5 << 22), "isFastLength stays the arithmetic rule")
+        #expect(throws: DSPError.self) { try TransformLength.admit(1 << 25) }
+        let message = errorMessage { try TransformLength.admit(1 << 25) }
+        #expect(message?.contains("at most 16 777 216") == true && message?.contains("nearest") == false, "\(message ?? "no error")")
+        #expect(errorMessage { try TransformLength.admit(1 << 24) } == nil, "2²⁴ is admitted")
+    }
+
+    /// D5, D6 (CR-040 item 1): the ceiling the bounds of the partitioned kernel and of the frame
+    /// nodes rest on, as a property of the platform the tests run on. At every length D0.6 of fix
+    /// cycle 1 of M5b measured (the powers of two from 16 to 2²¹, and 3, 5 and 15 times a power of
+    /// two from 16 on, up to 2²¹) the transform holds inputs of 2⁶⁰: forward, noise, a constant and
+    /// an impulse at 2⁶⁰ give finite spectra, and the inverse of a spectrum at 2⁶⁰ a finite signal.
+    /// The least onset D0.6 measured was 2⁶⁵; the kernel and the nodes keep every input at or
+    /// below 2⁵¹.
+    @Test func theTransformHoldsInputsOfTwoToTheSixtyAtEveryLength() throws {
+        var lengths = (4 ... 21).map { 1 << $0 }
+        for factor in [3, 5, 15] {
+            var power = 4
+            while factor << power <= 1 << 21 {
+                lengths.append(factor << power)
+                power += 1
+            }
+        }
+        lengths.sort()
+        let level: Float = 0x1p60, longest = 1 << 21
+        let noise = TestSignal.whiteNoise(count: longest, seed: 0xD050_0001).map { $0 * level }
+        let spectrumReal = TestSignal.whiteNoise(count: longest / 2 + 1, seed: 0xD050_0002).map { $0 * level }
+        let spectrumImaginary = TestSignal.whiteNoise(count: longest / 2 + 1, seed: 0xD050_0003).map { $0 * level }
+        func finite(_ values: [Float]) -> Bool {
+            var index = 0
+            while index < values.count {
+                if !values[index].isFinite { return false }
+                index += 1
+            }
+            return true
+        }
+        var failures: [String] = []
+        for length in lengths {
+            let plan = try VDSPFFTPlan(length: length)
+            let bins = length / 2 + 1
+            var real = [Float](repeating: 0, count: bins), imaginary = [Float](repeating: 0, count: bins)
+            var signal = [Float](repeating: 0, count: length)
+            let inputs: [(name: String, values: [Float])] = [
+                ("noise", Array(noise[..<length])), ("a constant", [Float](repeating: level, count: length)),
+                ("an impulse", TestSignal.impulse(count: length, amplitude: level)),
+            ]
+            for (name, input) in inputs {
+                input.withUnsafeBufferPointer { source in
+                    real.withUnsafeMutableBufferPointer { re in
+                        imaginary.withUnsafeMutableBufferPointer { im in plan.forward(source.baseAddress!, real: re.baseAddress!, imaginary: im.baseAddress!) }
+                    }
+                }
+                if !finite(real) || !finite(imaginary) { failures.append("forward, \(name), \(length) points") }
+            }
+            let re = Array(spectrumReal[..<bins]), im = Array(spectrumImaginary[..<bins])
+            re.withUnsafeBufferPointer { r in
+                im.withUnsafeBufferPointer { i in
+                    signal.withUnsafeMutableBufferPointer { target in plan.inverse(real: r.baseAddress!, imaginary: i.baseAddress!, into: target.baseAddress!) }
+                }
+            }
+            if !finite(signal) { failures.append("inverse, \(length) points") }
+        }
+        #expect(lengths.count == 18 + 16 + 15 + 14, "the lengths of D0.6: \(lengths.count)")
+        #expect(failures.isEmpty, "values that are not finite at 2⁶⁰: \(failures)")
+    }
+
     @Test func aLegalLengthCreatesItsSetups() throws {
         let observed = Observed()
         try TransformSetup.$observer.withValue({ _, length in observed.note(length) }) {

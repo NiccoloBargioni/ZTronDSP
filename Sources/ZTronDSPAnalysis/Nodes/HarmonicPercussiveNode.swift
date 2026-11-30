@@ -5,40 +5,34 @@ import ZTronDSPCore
 /// along time and the median along frequency to the share of each bin that the chosen
 /// component gets. It is what the streaming node and the offline separation share.
 ///
-/// Created on the control context or in background work. `mask` allocates nothing, takes no
-/// lock and belongs to one thread at a time (RT-2).
+/// Created on the control context or in background work, where the strategy makes its function. `mask` allocates
+/// nothing, takes no lock and belongs to one thread at a time (RT-2).
 final class SeparationMasks {
     private let binCount: Int
-    private let strategy: any MaskStrategy
+    /// What the strategy made for spectra of `binCount` bins (§5.11.1).
+    private let function: any MaskFunction
     private let harmonicMargin: Float
     private let percussiveMargin: Float
     private let floor: Float
-    /// A median times the margin of the other side: the competitor a mask is taken against.
-    private let scaled: AlignedBuffer<Float>
     private let other: AlignedBuffer<Float>
 
     init(binCount: Int, strategy: any MaskStrategy, harmonicMargin: Float, percussiveMargin: Float, floor: Float) throws(DSPError) {
         self.binCount = binCount
-        self.strategy = strategy
+        function = try strategy.makeMask(binCount: binCount)
         self.harmonicMargin = harmonicMargin
         self.percussiveMargin = percussiveMargin
         self.floor = floor
-        scaled = try AlignedBuffer<Float>(count: binCount)
         other = try AlignedBuffer<Float>(count: binCount)
     }
 
     /// The harmonic mask: the time median against the frequency median times its margin.
     func harmonic(_ timeMedian: UnsafePointer<Float>, _ frequencyMedian: UnsafePointer<Float>, into mask: UnsafeMutablePointer<Float>) {
-        var margin = harmonicMargin
-        vDSP_vsmul(frequencyMedian, 1, &margin, scaled.baseAddress, 1, vDSP_Length(binCount))
-        strategy.mask(timeMedian, against: UnsafePointer(scaled.baseAddress), floor: floor, into: mask, count: binCount)
+        function.mask(timeMedian, against: frequencyMedian, margin: harmonicMargin, floor: floor, into: mask, count: binCount)
     }
 
     /// The percussive mask: the frequency median against the time median times its margin.
     func percussive(_ timeMedian: UnsafePointer<Float>, _ frequencyMedian: UnsafePointer<Float>, into mask: UnsafeMutablePointer<Float>) {
-        var margin = percussiveMargin
-        vDSP_vsmul(timeMedian, 1, &margin, scaled.baseAddress, 1, vDSP_Length(binCount))
-        strategy.mask(frequencyMedian, against: UnsafePointer(scaled.baseAddress), floor: floor, into: mask, count: binCount)
+        function.mask(frequencyMedian, against: timeMedian, margin: percussiveMargin, floor: floor, into: mask, count: binCount)
     }
 
     /// The mask of `component`. The residual is what the two masks leave, and never negative.
@@ -140,8 +134,7 @@ final class HarmonicPercussiveNode: AnalysisNode {
             guard let spectrum = input.complex, spectrum.count >= binCount, let real = spectrum.real.baseAddress,
                   let imaginary = spectrum.imaginary.baseAddress, output.real.count >= binCount, output.imaginary.count >= binCount
             else { return }
-            var split = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: real), imagp: UnsafeMutablePointer(mutating: imaginary))
-            vDSP_zvabs(&split, 1, arrived, 1, count)
+            FloatScaling.magnitudes(real, imaginary, into: arrived, count: binCount)
             memcpy(reals.baseAddress + slot &* binCount, real, bytes)
             memcpy(imaginaries.baseAddress + slot &* binCount, imaginary, bytes)
         } else {

@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 @testable import ZTronDSPAnalysis
 @testable import ZTronDSPCore
+import ZTronDSPDesign
 import ZTronDSPTesting
 
 /// A median strategy written outside the package's stock set: it wraps the CPU lanes and
@@ -25,6 +26,26 @@ final class MedianLog: @unchecked Sendable {
     func record(_ axis: MedianAxis, onBackground: Bool) { entries.withLock { $0.append((axis, onBackground)) } }
     var axes: [MedianAxis] { entries.get().map { $0.axis } }
     var allOnBackground: Bool { entries.get().allSatisfy { $0.onBackground } }
+}
+
+/// The two stock masks behind one value, so that one loop builds the step with either.
+private enum StockMask: CustomStringConvertible {
+    case soft, hard
+
+    var description: String { self == .soft ? "soft" : "hard" }
+
+    /// The step that keeps `component`, with kernels of `kernel` along both axes.
+    func step(
+        _ component: HarmonicPercussiveComponent, kernel: Int = 31, percussiveMargin: Double = 1, alignment: FrameAlignment, floor: Double = 1e-10
+    ) -> HarmonicPercussive {
+        switch self {
+        case .soft:
+            HarmonicPercussive(select: component, timeKernel: kernel, frequencyKernel: kernel, percussiveMargin: percussiveMargin, alignment: alignment, floor: floor)
+        case .hard:
+            HarmonicPercussive(
+                select: component, timeKernel: kernel, frequencyKernel: kernel, mask: .hard, percussiveMargin: percussiveMargin, alignment: alignment, floor: floor)
+        }
+    }
 }
 
 /// The streaming `HarmonicPercussive(select:)` step (WP-531a, WP-531b), and what every step
@@ -98,6 +119,16 @@ struct HarmonicPercussiveTests {
             frequencyMedian: try FrequencyLaneMedian(kernel: 17, binCount: 33), mask: SoftMask(), harmonicMargin: 1, percussiveMargin: 1, floor: 1e-10,
             featureRate: 187.5)
         #expect(node.latencyFrames == 8 && node.settlingFrames == 8, "the latency is the look-ahead; settled once the time kernel holds only new frames")
+        // D12 (STG-1): the step's own figures, on the node a plan makes of it.
+        for (alignment, latency, settling) in [(FrameAlignment.causal, 0, 16), (.centered, 8, 8)] {
+            let made = try madeNodes(lowered(Pipeline {
+                STFT(frame: 1_024, hop: 256, alignment: .centered)
+                HarmonicPercussive(select: .harmonic, timeKernel: 17, frequencyKernel: 17, alignment: alignment)
+            }).steps)
+            let separation = try #require(made.last)
+            #expect(made.count == 2 && separation.latencyFrames == latency && separation.settlingFrames == settling,
+                    "\(alignment): latency \(separation.latencyFrames), settling \(separation.settlingFrames)")
+        }
     }
 
     // MARK: Causal: ≡ offline on interior frames (WP-531a)
@@ -333,6 +364,114 @@ struct HarmonicPercussiveTests {
             .process(noise, format: mono48) }?.contains("HarmonicPercussive needs the frames of a spectral scope") == true)
     }
 
+    /// D1 (A-20, B-20; Verifier B's `vb531aLiveMarginAboveTheFloatRange` and
+    /// `vb531aLiveFloorBelowTheFloatRange`): a margin single precision holds as +∞ and a floor it
+    /// holds as 0 are refused when the pipeline is attached; inside the range the masks are the
+    /// definition's.
+    @Test(arguments: [FrameAlignment.causal, .centered])
+    func marginsAndFloorsBeyondSinglePrecisionAreRefused(alignment: FrameAlignment) throws {
+        func refusal(_ step: HarmonicPercussive) -> String? {
+            errorMessage { let _: [[Float]] = try Pipeline { STFT(frame: 512, hop: 128); Magnitude(); step }.process(noise, format: mono48) }
+        }
+        for margin in [3.5e38, 1e39, .greatestFiniteMagnitude] {
+            for (name, step) in [("harmonicMargin", HarmonicPercussive(select: .harmonic, harmonicMargin: margin, alignment: alignment)),
+                                 ("percussiveMargin", HarmonicPercussive(select: .percussive, percussiveMargin: margin, alignment: alignment))] {
+                let message = refusal(step)
+                #expect(message?.contains("Invalid parameter \(name)") == true && message?.contains("single precision") == true, "\(name) \(margin): \(message ?? "attached")")
+            }
+        }
+        for floor in [1e-46, 7e-46, 5e-324, 1e-40] {
+            let message = refusal(HarmonicPercussive(select: .harmonic, alignment: alignment, floor: floor))
+            #expect(message?.contains("Invalid parameter floor") == true && message?.contains("single precision") == true, "floor \(floor): \(message ?? "attached")")
+        }
+
+        // B-20's click: where it is, the median along time is 0 and the one along frequency is
+        // not, so the percussive share is 1 for every margin single precision holds.
+        var click = [Float](repeating: 0, count: 24_000)
+        click[12_000] = 0.5
+        let stft = STFT(frame: 512, hop: 128)
+        let magnitudes: [[Float]] = try Pipeline { stft; Magnitude() }.process(click, format: mono48)
+        let lit = magnitudes.indices.filter { magnitudes[$0].contains { $0 > 0 } }
+        #expect(lit == [90, 91, 92, 93])
+        for mask in [StockMask.soft, .hard] {
+            let out: [[Float]] = try Pipeline { stft; Magnitude(); mask.step(.percussive, percussiveMargin: 3.4e38, alignment: alignment) }
+                .process(click, format: mono48)
+            #expect(lit.map { out[$0][100] / magnitudes[$0][100] } == [1, 1, 1, 1], "\(mask), \(alignment)")
+        }
+
+        // B-20's isolated bin: alone in time and in frequency, both medians are 0 there, so under
+        // a floor of 1.2·10⁻³⁸ it goes to neither side.
+        var burst = [Float](repeating: 0, count: 64 * 20)
+        let pattern: [Float] = [1, 0, -1, 0]
+        for n in 0 ..< 64 { burst[64 * 10 + n] = pattern[n % 4] }
+        let rectangular = STFT(frame: 64, hop: 64, window: .rectangular)
+        for mask in [StockMask.soft, .hard] {
+            let harmonic: [[Float]] = try Pipeline { rectangular; Magnitude(); mask.step(.harmonic, kernel: 3, alignment: alignment, floor: 1.2e-38) }
+                .process(burst, format: mono48)
+            let residual: [[Float]] = try Pipeline { rectangular; Magnitude(); mask.step(.residual, kernel: 3, alignment: alignment, floor: 1.2e-38) }
+                .process(burst, format: mono48)
+            #expect(harmonic[10][16] == 0 && residual[10][16] == 32, "\(mask), \(alignment): harmonic \(harmonic[10][16]), residual \(residual[10][16])")
+        }
+    }
+
+    // MARK: Bins past the squares of single precision (D6, CR-040 item 1)
+
+    /// A-21: the separation of noise times 3 · 10¹⁸, 10¹⁹ and 10²⁰, divided by the scale, is the separation of the
+    /// noise, causal and centred, harmonic and percussive: within 10⁻⁶ of the peak of the output at ×1, from one frame
+    /// in (before it one frame covers a sample, and the overlap-add divides its round-off by the window, A-13).
+    @Test(arguments: [3e18, 1e19, 1e20] as [Float])
+    func aLargeSignalIsSeparatedAsItsScaledCopy(scale: Float) throws {
+        let noise = TestSignal.whiteNoise(count: 8_192, seed: 0xD6_0005)
+        let large = noise.map { $0 * scale }
+        var worst = 0.0
+        for alignment in [FrameAlignment.causal, .centered] {
+            for component in [HarmonicPercussiveComponent.harmonic, .percussive] {
+                let pipeline = Pipeline {
+                    STFT(frame: 256, hop: 64)
+                    HarmonicPercussive(select: component, timeKernel: 17, frequencyKernel: 17, alignment: alignment)
+                    InverseSTFT()
+                }
+                let plain: [Float] = try pipeline.process(noise, format: mono48)
+                let separated: [Float] = try pipeline.process(large, format: mono48)
+                let label = "noise × \(scale), \(component), \(alignment)"
+                let notFinite = separated.filter { !$0.isFinite }.count
+                #expect(separated.count == plain.count && notFinite == 0, "\(label): \(notFinite) samples not finite")
+                let start = (plain.firstIndex { $0 != 0 } ?? 0) + 256
+                let peak = Double(plain.map { abs($0) }.max() ?? 0)
+                let back = separated[start...].map { Double($0) / Double(scale) }
+                expectClose(back, plain[start...], .absolute(1e-6 * peak), label)
+                for (a, b) in zip(back, plain[start...]) { worst = max(worst, abs(a - Double(b)) / peak) }
+            }
+        }
+        print("measured D6 (A-21): HarmonicPercussive 256/64, kernels 17 and 17, noise × \(scale) divided by the scale: within \(worst) of the peak of the output at ×1")
+    }
+
+    // MARK: The margin multiplies the ratio (D8, B-17)
+
+    /// B-17 on the live step: frames of magnitudes all at the top of the range of single precision, with margins
+    /// whose products with a median overflow it, are shared as the definition shares them, within 10⁻⁶ of the
+    /// magnitude (soft, power 2), once the median along time covers frames of that level only.
+    @Test func theMarginMultipliesTheRatio() throws {
+        let top = Float.greatestFiniteMagnitude
+        let cases: [(level: Float, harmonicMargin: Double, percussiveMargin: Double, shares: [Double])] = [
+            (top, 2, 2, [0.2, 0.2, 0.6]), (top / 2, 3, 1, [0.1, 0.5, 0.4]), (1e38, 4, 4, [1.0 / 17, 1.0 / 17, 15.0 / 17]),
+        ]
+        for (level, harmonicMargin, percussiveMargin, expected) in cases {
+            for (component, share) in zip(HarmonicPercussiveComponent.allCases, expected) {
+                let frames: [[Float]] = try Pipeline {
+                    FixedFrames<Spectrum<LinearFrequency, MagnitudeValues>>(
+                        [Float](repeating: level, count: 33), scope: .spectral(frameSize: 64, hopSize: 512, axis: .linearFrequency(binCount: 33, nyquist: 24_000)))
+                    HarmonicPercussive(select: component, timeKernel: 3, frequencyKernel: 3, harmonicMargin: harmonicMargin, percussiveMargin: percussiveMargin)
+                }.process(noise, format: mono48)
+                let label = "magnitudes \(level), margins \(harmonicMargin) and \(percussiveMargin), \(component)"
+                #expect(frames.count > 4, "\(label): \(frames.count) frames")
+                // From the third frame on, the median along time of three frames covers frames of the level only.
+                let steady = frames.dropFirst(2).flatMap { $0 }.map { Double($0) / Double(level) }
+                expectClose(steady, [Double](repeating: share, count: steady.count), .absolute(1e-6), label)
+            }
+        }
+    }
+
     // MARK: Cold start (ACT-10)
 
     @Test func aColdStartRefillsTheHistoryOfTheMedian() throws {
@@ -368,5 +507,27 @@ struct HarmonicPercussiveTests {
             Pipeline().stft(frame: 1_024, hop: 256).magnitude().harmonicPercussive(select: .harmonic, timeKernel: 17, frequencyKernel: 17).emit(to: forced)
                 .environment(\.implementation, .accelerate), blocks: 500)
         #expect(forced.frames > 990)
+        // Above the band (D6): the four taps on the noise times 2¹⁰⁰, whose magnitudes are formed again in double
+        // precision.
+        let loudHarmonic = CountingSink<Complex>(), loudPercussive = CountingSink<Magnitudes>(), loudResidual = CountingSink<Magnitudes>()
+        let loudHard = CountingSink<Complex>()
+        try expectNoAllocationsRunning(
+            Pipeline { Gain(.linear(0x1p100), ramp: 0) }.stft(frame: 2_048, hop: 512)
+                .tap { $0.harmonicPercussive(select: .harmonic).emit(to: loudHarmonic) }
+                .tap { $0.magnitude().harmonicPercussive(select: .percussive, timeKernel: 17, frequencyKernel: 17, alignment: .centered).emit(to: loudPercussive) }
+                .tap { $0.magnitude().harmonicPercussive(select: .residual, mask: .soft(power: 1.5), harmonicMargin: 2, percussiveMargin: 2).emit(to: loudResidual) }
+                .tap { $0.harmonicPercussive(select: .percussive, timeKernel: 5, frequencyKernel: 5, mask: .hard, alignment: .centered).emit(to: loudHard) })
+        #expect(loudHarmonic.frames > 990 && loudPercussive.frames > 990 && loudResidual.frames > 990 && loudHard.frames > 990)
+        // D8 (B-18): frames whose medians are subnormal, under a floor of 0, take the soft mask's branch in double
+        // precision at every bin; it calls `pow` and carries no annotation, so it runs inside an audit here.
+        let subnormal = CountingSink<Magnitudes>()
+        try expectNoAllocationsRunning(
+            Pipeline {
+                FixedFrames<Magnitudes>(
+                    [Float](repeating: Float(1e-40 as Double), count: 33),
+                    scope: .spectral(frameSize: 64, hopSize: 512, axis: .linearFrequency(binCount: 33, nyquist: 24_000)))
+                HarmonicPercussive(select: .harmonic, timeKernel: 3, frequencyKernel: 3, floor: 0)
+            }.emit(to: subnormal))
+        #expect(subnormal.frames > 990)
     }
 }

@@ -89,9 +89,11 @@ public protocol MedianStrategy: Hashable, Sendable {
     ///   - crossovers: the measured crossovers a strategy that chooses by size follows (§7.4).
     ///   - checkpoint: the checkpoint of the background work this call is part of, when it is.
     /// - Returns: as many values, in the same order.
-    /// - Throws: `DSPError.invalidParameter` for values that do not fill whole frames or a
-    ///   kernel that is not odd; `DSPError.backendUnavailable` when the strategy names a
-    ///   backend that is not there; `DSPError.cancelled`.
+    /// - Throws: `DSPError.invalidParameter`, in this order, for a row count outside 1 … 2²⁴,
+    ///   values that do not fill whole frames, a kernel that is not odd or lies outside 1 …
+    ///   `MedianNetwork.maximumCount`, or a value that is not finite (NUM-1): the stock strategies
+    ///   refuse these alike, whichever side computes (GPU-3); `DSPError.backendUnavailable` when
+    ///   the strategy names a backend that is not there; `DSPError.cancelled`.
     func filter(
         _ values: [Float], rowCount: Int, kernel: Int, along axis: MedianAxis, crossovers: CrossoverTable,
         checkpoint: BackgroundWork.Checkpoint?
@@ -100,8 +102,9 @@ public protocol MedianStrategy: Hashable, Sendable {
 
 extension MedianStrategy {
     /// The default: the strategy's own filters, made for `.automatic`, run over the frames one
-    /// after the other. As the requirement says, it runs in the background, blocks and allocates:
-    /// never on the analysis thread.
+    /// after the other, once the inputs pass the checks the requirement names. As the requirement
+    /// says, it runs in the background, blocks and allocates: never on the main thread or the
+    /// analysis thread.
     public func filter(
         _ values: [Float], rowCount: Int, kernel: Int, along axis: MedianAxis, crossovers: CrossoverTable = .shipped,
         checkpoint: BackgroundWork.Checkpoint? = nil
@@ -144,8 +147,8 @@ public struct SelectionNetworkMedian: MedianStrategy {
 /// is attached. Where there is no Metal device it is `DSPError.backendUnavailable` (GPU-4).
 /// Its result is that of the CPU lanes, value for value.
 ///
-/// An immutable value, usable on any thread; it does not allocate. Filtering a spectrogram
-/// allocates and blocks on the GPU, in the background.
+/// An immutable value, usable on any thread; it does not allocate. Its `filter` blocks and
+/// allocates: background work only, never the main thread or the analysis thread.
 public struct MetalMedian: MedianStrategy {
     /// Where the device comes from. `absent` stands for a system without a GPU, for tests.
     enum Device: Hashable, Sendable {
@@ -182,12 +185,17 @@ public struct MetalMedian: MedianStrategy {
             reason: "the GPU median filters whole spectrograms offline: a live frame is filtered on the CPU (GPU-1). Declare the step with .selectionNetwork or .automatic")
     }
 
-    /// The spectrogram copied to the device, filtered there and copied back; the call blocks
-    /// until the result is there. `DSPError.backendUnavailable` without a device (GPU-4).
+    /// The spectrogram copied to the device, filtered there and copied back. Background work
+    /// only, never the main thread or the analysis thread: the call blocks until the GPU is done,
+    /// and the first call of the process blocks while the shared Metal context is made
+    /// (`MetalContext.sharedBlocking()`). It allocates the result and the device's buffers. The
+    /// inputs are checked first, as the CPU lanes check them, so that both sides refuse the same
+    /// inputs (GPU-3); then `DSPError.backendUnavailable` without a device (GPU-4).
     public func filter(
         _ values: [Float], rowCount: Int, kernel: Int, along axis: MedianAxis, crossovers: CrossoverTable = .shipped,
         checkpoint: BackgroundWork.Checkpoint? = nil
     ) throws(DSPError) -> [Float] {
+        try MedianOffline.check(values, rowCount: rowCount, kernel: kernel)
         MedianOffline.willRun(.metal)
         return try MetalMedianFilter(context: try context()).filter(values, rowCount: rowCount, kernel: kernel, along: axis == .time ? .time : .frequency, checkpoint: checkpoint)
     }
@@ -198,8 +206,8 @@ public struct MetalMedian: MedianStrategy {
 /// `CrossoverTable.medianGPU`, counted as kernel × bins × frames, and the CPU lanes below it,
 /// and wherever there is no Metal device or the device cannot take the work (GPU-3, GPU-4).
 ///
-/// An immutable value, usable on any thread; it does not allocate. Filtering a spectrogram
-/// allocates, in the background.
+/// An immutable value, usable on any thread; it does not allocate. Its `filter` blocks and
+/// allocates: background work only, never the main thread or the analysis thread.
 public struct AutomaticMedian: MedianStrategy {
     let metal: MetalMedian
 
@@ -227,7 +235,10 @@ public struct AutomaticMedian: MedianStrategy {
     }
 
     /// On the GPU from the size the crossover names on, falling back to the CPU lanes where
-    /// there is no device or it cannot take the work; on the CPU lanes below that size.
+    /// there is no device or it cannot take the work; on the CPU lanes below that size. Both
+    /// sides check the inputs first, alike, so it refuses what they refuse, whatever the size.
+    /// Background work only, never the main thread or the analysis thread: on the GPU side the
+    /// call blocks as ``MetalMedian`` does. It allocates the result.
     public func filter(
         _ values: [Float], rowCount: Int, kernel: Int, along axis: MedianAxis, crossovers: CrossoverTable = .shipped,
         checkpoint: BackgroundWork.Checkpoint? = nil
@@ -281,15 +292,30 @@ enum MedianOffline {
     /// Frames between two looks at the checkpoint.
     static let framesPerCheck = 64
 
+    /// What every offline median filter refuses, in this order, whichever side computes it (GPU-3, SEL-6).
+    static func check(_ values: [Float], rowCount: Int, kernel: Int) throws(DSPError) {
+        guard rowCount >= 1, rowCount <= 1 << 24 else {
+            throw .invalidParameter(
+                stage: .none, parameter: "rowCount",
+                reason: "a frame of a spectrogram holds between 1 and 16 777 216 values (2²⁴), as a lane of the median does, not \(rowCount)")
+        }
+        guard values.count % rowCount == 0 else {
+            throw .invalidParameter(stage: .none, parameter: "values", reason: "\(values.count) values do not fill frames of \(rowCount)")
+        }
+        guard kernel >= 1, kernel % 2 == 1, kernel <= MedianNetwork.maximumCount else {
+            throw .invalidParameter(
+                stage: .none, parameter: "kernel", reason: "a median is taken over an odd number of values from 1 to \(MedianNetwork.maximumCount), not \(kernel)")
+        }
+        try FiniteValues.check(values, named: "values", because: "a median filter takes finite values only (NUM-1)")
+    }
+
     static func filter(
         _ values: [Float], rowCount: Int, kernel: Int, along axis: MedianAxis, checkpoint: BackgroundWork.Checkpoint?,
         make: () throws(DSPError) -> any MedianFilter
     ) throws(DSPError) -> [Float] {
-        guard rowCount >= 1, values.count % rowCount == 0 else {
-            throw .invalidParameter(stage: .none, parameter: "values", reason: "\(values.count) values do not fill frames of \(rowCount)")
-        }
+        try check(values, rowCount: rowCount, kernel: kernel)
         let frameCount = values.count / rowCount
-        // The filter is made even for no frames at all: a kernel that is none is refused either way.
+        // The filter is made even for no frames at all, so that what the strategy itself refuses is refused either way.
         let filter = try make()
         guard frameCount > 0 else { return [] }
         willRun(.native)

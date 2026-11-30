@@ -32,7 +32,8 @@ public enum MeasuredSpectrum {}
 public struct SpectralCentroid<Continuation>: ContextDependentStep {
     /// The band the centroid is taken over; `nil` for 0 Hz to the Nyquist frequency.
     public let range: FrequencyRange?
-    /// The least sum of weights that is divided by.
+    /// The least sum of weights that is divided by: not negative, and representable in single
+    /// precision: 0, or between `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude`.
     public let floor: Double
     /// The step's switch: off, the transforming spelling suspends the rest of its branch and the
     /// measuring one stops measuring (ACT-3).
@@ -70,7 +71,8 @@ public struct SpectralCentroid<Continuation>: ContextDependentStep {
             throw context.invalid("range", "no bin lies between \(low) Hz and \(high) Hz: the bins of this frame are \(width) Hz apart")
         }
         let count = last - first + 1
-        let key = SpectralCentroidKey(firstBin: first, count: count, binWidth: width, floor: Float(floor))
+        let key = SpectralCentroidKey(
+            firstBin: first, count: count, binWidth: width, floor: try StageValidation.singlePrecision(floor, named: "floor", in: context))
         let bound = Vector.Bound(count: count, implementation: environment.implementation, crossovers: context.crossovers)
         context.emit(.analysis(AnalysisStep(
             name: "SpectralCentroid", key: key, output: .scalar, scope: .featureSequence(rate: featureRate)

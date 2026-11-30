@@ -11,6 +11,9 @@
 /// }
 /// ```
 ///
+/// The context-free form of `singlePrecision` throws with no stage, for a check made outside a
+/// lowering; a plan's compiler names the stage when the error passes through it.
+///
 /// Control context: the functions are pure; each allocates only the error it throws.
 public enum StageValidation {
     /// A frequency in hertz that lies strictly between 0 Hz and the Nyquist frequency at the
@@ -64,9 +67,13 @@ public enum StageValidation {
     }
 
     /// A transform length the fast transforms accept: a power of two from 2 on, or `f · 2ⁿ` with
-    /// `f` of 3, 5 or 15 and `n ≥ 4` (O-17, §6.4.1). The error names the nearest lengths that are.
+    /// `f` of 3, 5 or 15 and `n ≥ 4` (O-17, §6.4.1), and at most `DSP.longestTransformLength`.
+    /// The error names the nearest lengths that are.
     public static func transformLength(_ length: Int, named parameter: String, in context: LoweringContext) throws(DSPError) -> Int {
         guard length >= 1 else { throw context.invalid(parameter, "a length of \(length) holds no sample") }
+        guard length <= DSP.longestTransformLength else {
+            throw context.invalid(parameter, "a transform takes at most 16 777 216 points (2²⁴), not \(length)")
+        }
         guard DSP.isFastLength(length) else {
             let nearest = [DSP.previousFastLength(length), DSP.nextFastLength(length)].compactMap { $0 }.map(String.init)
             throw context.invalid(
@@ -105,5 +112,35 @@ public enum StageValidation {
     public static func finite<T: BinaryFloatingPoint>(_ value: T, named parameter: String, in context: LoweringContext) throws(DSPError) -> T {
         guard value.isFinite else { throw context.invalid(parameter, "\(value) is not a finite number") }
         return value
+    }
+
+    /// A `Double` that the signal path uses in single precision, as the `Float` it becomes (NUM-1, §9.3): finite, at most
+    /// `Float.greatestFiniteMagnitude` in magnitude, and either 0 or at least `Float.leastNormalMagnitude` in magnitude.
+    /// A value outside would reach single precision as an infinity, as 0, or as a subnormal, which vDSP does not promise
+    /// to treat as its value. Usable on any thread; it allocates only the error it throws.
+    public static func singlePrecision(_ value: Double, named parameter: String, in context: LoweringContext) throws(DSPError) -> Float {
+        if let reason = singlePrecisionProblem(value) { throw context.invalid(parameter, reason) }
+        return Float(value)
+    }
+
+    /// The same check for a value checked outside a lowering (a strategy's `validate()`, a function's arguments): the
+    /// error names no stage; where it passes through a plan's compilation, the compiler names the stage being lowered
+    /// (``DSPError/inStage(_:)``). Usable on any thread; it allocates only the error it throws.
+    public static func singlePrecision(_ value: Double, named parameter: String) throws(DSPError) -> Float {
+        if let reason = singlePrecisionProblem(value) { throw .invalidParameter(stage: .none, parameter: parameter, reason: reason) }
+        return Float(value)
+    }
+
+    /// Why `value` does not stand for itself in single precision, or `nil` where it does.
+    private static func singlePrecisionProblem(_ value: Double) -> String? {
+        guard value.isFinite else { return "\(value) is not a finite number" }
+        let magnitude = value.magnitude
+        if magnitude > Double(Float.greatestFiniteMagnitude) {
+            return "\(value) is larger in magnitude than \(Float.greatestFiniteMagnitude), the largest value of single precision, in which the signal path uses it"
+        }
+        if magnitude != 0, magnitude < Double(Float.leastNormalMagnitude) {
+            return "\(value) is not 0 and smaller in magnitude than \(Float.leastNormalMagnitude), the least normal value of single precision, in which the signal path uses it"
+        }
+        return nil
     }
 }

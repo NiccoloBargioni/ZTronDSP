@@ -15,6 +15,8 @@ final class InverseSTFTNode: AnalysisNode {
     private let adder: OverlapAdder
     private let signal: AlignedBuffer<Float>
     private let finished: AlignedBuffer<Float>
+    /// A spectrum above the band times 2^−shift: its real parts, then its imaginary parts.
+    private let parts: AlignedBuffer<Float>
     /// Zeros the output begins with: the delay of the round trip, in samples.
     private let preroll: Int
     /// Samples the analysis put before the signal by reflection: they are synthesised and
@@ -40,6 +42,7 @@ final class InverseSTFTNode: AnalysisNode {
         adder = try OverlapAdder(frameSize: frame, hopSize: hop, window: window)
         signal = try AlignedBuffer<Float>(count: max(plan.length, frame))
         finished = try AlignedBuffer<Float>(count: hop)
+        parts = try AlignedBuffer<Float>(count: 2 * bins)
         reflected = alignment == .centered ? frame / 2 : 0
         lead = alignment == .centered ? frame / 2 : frame - 1
         toDrop = reflected
@@ -53,11 +56,21 @@ final class InverseSTFTNode: AnalysisNode {
         guard let spectrum = input.complex, spectrum.count >= bins, let real = spectrum.real.baseAddress,
               let imaginary = spectrum.imaginary.baseAddress, let block = output.samples
         else { return }
-        plan.inverse(real: real, imaginary: imaginary, into: signal.baseAddress)
+        let shift = Swift.max(FloatScaling.exponent(ofLargestIn: real, count: bins) ?? 0, FloatScaling.exponent(ofLargestIn: imaginary, count: bins) ?? 0)
+        if shift <= FloatScaling.band {
+            plan.inverse(real: real, imaginary: imaginary, into: signal.baseAddress)
+        } else {
+            // Above the band the spectrum is inverted as its copy times 2^−shift (NUM-1, CR-040 item 1).
+            FloatScaling.scale(real, byPowerOfTwo: -shift, into: parts.baseAddress, count: bins)
+            FloatScaling.scale(imaginary, byPowerOfTwo: -shift, into: parts.baseAddress + bins, count: bins)
+            plan.inverse(real: parts.baseAddress, imaginary: parts.baseAddress + bins, into: signal.baseAddress)
+        }
         if scale != 1 {
             var factor = scale
             vDSP_vsmul(signal.baseAddress, 1, &factor, signal.baseAddress, 1, vDSP_Length(frame))
         }
+        // The frame back in its own units, saturating where it lies beyond the range.
+        if shift > FloatScaling.band { FloatScaling.scale(signal.baseAddress, byPowerOfTwo: shift, into: signal.baseAddress, count: frame) }
         adder.add(UnsafePointer(signal.baseAddress), into: finished.baseAddress)
 
         // The hop this frame completes starts at the frame's first sample.

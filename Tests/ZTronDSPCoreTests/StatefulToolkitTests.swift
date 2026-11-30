@@ -216,6 +216,53 @@ struct OverlapAdderTests {
         #expect(try OverlapAdder(frameSize: 4, hopSize: 2, window: [1, 1, 1, 1], floor: -0.0).floor == 0)
     }
 
+    /// `rounds` frames of the constant `value`, overlap-added with `window` every `hop` and then flushed: the samples
+    /// `add` writes, frame after frame, followed by those `flush` writes.
+    private func overlapAdd(frame value: Float, window: [Float], hop: Int, rounds: Int) throws -> [Float] {
+        let size = window.count
+        let adder = try OverlapAdder(frameSize: size, hopSize: hop, window: window)
+        let frame = [Float](repeating: value, count: size)
+        var output: [Float] = []
+        var chunk = [Float](repeating: 0, count: size)
+        for _ in 0 ..< rounds {
+            frame.withUnsafeBufferPointer { input in chunk.withUnsafeMutableBufferPointer { adder.add(input.baseAddress!, into: $0.baseAddress!) } }
+            output.append(contentsOf: chunk.prefix(hop))
+        }
+        chunk.withUnsafeMutableBufferPointer { adder.flush(into: $0.baseAddress!) }
+        output.append(contentsOf: chunk.prefix(size - hop))
+        return output
+    }
+
+    /// D6 (CR-040 item 1): the window is held divided by 2^c, c = ⌈log₂ S₁⌉ + 1, so that the sum of the frames that
+    /// cover a sample stays in range, and each finished sample is multiplied by 2^c again.
+    @Test func fullScaleFramesAreOverlapAddedWithoutOverflow() throws {
+        let ones = [Float](repeating: 1, count: 8)
+        // From the second hop on two frames cover a sample: the sum is 2 · FLT_MAX, the output 2 · FLT_MAX / 2.
+        let full = try overlapAdd(frame: .greatestFiniteMagnitude, window: ones, hop: 4, rounds: 6)
+        #expect(full.count == 28 && full.allSatisfy { $0 == .greatestFiniteMagnitude }, "\(full)")
+        // Frames of 1.5 · 2¹²⁷: a sum of 3 · 2¹²⁷ lies beyond the range, the output inside it. (Without the head-room
+        // the clamp of a sum of +∞ gives greatestFiniteMagnitude, which the frames of greatestFiniteMagnitude cannot
+        // tell from their output.)
+        let large = Float(sign: .plus, exponent: 127, significand: 1.5)
+        let held = try overlapAdd(frame: large, window: ones, hop: 4, rounds: 6)
+        #expect(held.count == 28 && held.allSatisfy { $0 == large }, "\(held)")
+        // Hann 256/64, frames of 0.5 · greatestFiniteMagnitude · w: from sample 256 on four frames cover a sample.
+        let half = 0.5 * Float.greatestFiniteMagnitude
+        let output = try overlapAdd([Float](repeating: half, count: 16 * 256), window: hann(256), hop: 64, offset: 0)
+        #expect(output.count == 61 * 64 && output.allSatisfy { $0.isFinite })
+        expectClose(Array(output[256...]), [Float](repeating: half, count: output.count - 256), .relative(1e-6))
+    }
+
+    /// D6 (CR-040 item 1): an output beyond the range is ±greatestFiniteMagnitude, from `add` and from `flush`.
+    @Test func anOutputBeyondTheRangeIsTheLargestFloat() throws {
+        let halves = [Float](repeating: 0.5, count: 8)
+        // Σ frame·w / Σw² is 2 · FLT_MAX at every sample, where one frame covers it and where two do.
+        for value in [Float.greatestFiniteMagnitude, -.greatestFiniteMagnitude] {
+            let output = try overlapAdd(frame: value, window: halves, hop: 4, rounds: 6)
+            #expect(output.count == 28 && output.allSatisfy { $0 == value }, "frames of \(value): \(output)")
+        }
+    }
+
     @Test func addingIsAllocationFree() throws {
         let size = 2_048, hop = 512
         let adder = try OverlapAdder(frameSize: size, hopSize: hop, window: hann(size))

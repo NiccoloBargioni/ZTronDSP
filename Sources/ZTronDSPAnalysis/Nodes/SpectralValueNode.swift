@@ -23,11 +23,14 @@ final class SpectralValueNode: AnalysisNode {
         case .magnitude, .power:
             guard let spectrum = input.complex, let real = spectrum.real.baseAddress, let imaginary = spectrum.imaginary.baseAddress else { return }
             let count = min(spectrum.count, bins)
-            var split = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: real), imagp: UnsafeMutablePointer(mutating: imaginary))
             if operation == .magnitude {
-                vDSP_zvabs(&split, 1, values, 1, vDSP_Length(count))
+                FloatScaling.magnitudes(real, imaginary, into: values, count: count)
             } else {
+                var split = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: real), imagp: UnsafeMutablePointer(mutating: imaginary))
                 vDSP_zvmags(&split, 1, values, 1, vDSP_Length(count))
+                // A power past the range is its largest value (CR-040 item 1).
+                var low: Float = 0, high = Float.greatestFiniteMagnitude
+                vDSP_vclip(values, 1, &low, &high, values, 1, vDSP_Length(count))
             }
             output.emit(count: count)
         case .decibelsFromAmplitude(let reference, let floor):

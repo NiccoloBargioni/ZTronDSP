@@ -91,12 +91,14 @@ extension Cepstrum: InvertibleStage {
         var largest = 0.0, hasSilentFrame = false
         for frame in frames {
             let bins = frame.count / 2
-            var peak = 0.0, floored = false
+            // The largest real or imaginary part of the frame: what the measured error of its values is held against,
+            // the round trip being on packed frames (D9.5).
+            var largestPart = 0.0, floored = false
             var previous = 0.0
             for bin in 0 ..< bins {
                 let real = Double(frame[bin]), imaginary = Double(frame[bins + bin])
                 let magnitude = (real * real + imaginary * imaginary).squareRoot()
-                peak = Swift.max(peak, magnitude)
+                largestPart = Swift.max(largestPart, Swift.max(abs(real), abs(imaginary)))
                 least = Swift.min(least, magnitude)
                 if magnitude <= floor {
                     floored = true
@@ -111,18 +113,19 @@ extension Cepstrum: InvertibleStage {
                 previous = angle
             }
             total += bins
-            largest = Swift.max(largest, peak)
-            // A bin at the floor comes back as the floor: an error of up to the floor, held
-            // against its frame's maximum.
-            if floored, peak > 0 { lost = Swift.max(lost, floor / peak) }
-            if floored, peak == 0 { hasSilentFrame = true }
+            largest = Swift.max(largest, largestPart)
+            // A bin at the floor comes back as the floor: an error of `(floor − |X|)·e^{jφ}`, at
+            // most the floor in each part, held against its frame's largest part.
+            if floored, largestPart > 0 { lost = Swift.max(lost, floor / largestPart) }
+            if floored, largestPart == 0 { hasSilentFrame = true }
             try context.check()
         }
         // A frame of exact silence has no maximum to be held against: its error is held
         // against the largest value of the signal, and has no bound when that is zero too.
         if hasSilentFrame { lost = Swift.max(lost, largest > 0 ? floor / largest : .infinity) }
         let finite = atFloor == 0
-        let headroom = total > 0 ? Swift.max(20 * log10(Swift.max(least, 1e-300) / floor), -400) : 0
+        // A difference of logarithms: the floor is positive, so both are finite, whatever the floor (D9.5).
+        let headroom = total > 0 ? Swift.max(20 * (log10(Swift.max(least, 1e-300)) - log10(floor)), -400) : 0
         conditions.append(InversionCondition(
             name: "a finite log spectrum",
             theorem: "ln |X| is finite: no bin lies at or below the floor of the logarithm. A bin that does comes back as the floor",
@@ -154,43 +157,53 @@ extension Cepstrum: InvertibleStage {
 extension CepstralCoefficients: InvertibleStage {
     /// Full rank: as many coefficients as the spectrum has bands. The bands are those of the frames
     /// that reach the step, so the pipeline that produces them is needed: ask for the report with
-    /// `after:`. As every requirement of an invertible stage, it runs in the background, never on
-    /// the analysis thread, and it allocates and compiles plans.
+    /// `after:`. The stage is first lowered where it stands, so a count it refuses, or a position it
+    /// cannot take, throws what attaching it throws. As every requirement of an invertible stage, it
+    /// runs in the background, never on the analysis thread, and it allocates and compiles plans.
     public func inversionConditions(in context: InversionContext) throws(DSPError) -> [InversionCondition] {
+        // The stage where it stands: its count and its order are checked as when it is attached (O-17, INV-3).
+        _ = try context.probeFrames(after: stageDescriptions)
         let frames = try context.samples == nil ? context.probeFrames() : context.frames()
         guard let bands = frames.first?.count, bands >= 1 else {
             throw .invalidParameter(
                 stage: .none, parameter: "after",
                 reason: "CepstralCoefficients follows a mel spectrum in decibels: the report needs the pipeline that produces one, and a signal long enough for a frame")
         }
-        let fullRank = count >= bands
-        // What the dropped coefficients carry, as a share of the energy of all of them.
-        var dropped = 0.0, total = 0.0
+        let fullRank = count == bands
+        // The largest error the dropped coefficients make in a frame, against the frame's largest value: the basis is
+        // orthonormal, so the error of every value of a frame is at most the 2-norm of its dropped coefficients (D9.4).
+        var loss = 0.0
         if !fullRank, context.samples != nil {
             let basis = CosineBasis.orthonormal(bands: bands, count: bands)
             for frame in frames {
-                for row in 0 ..< bands {
+                var dropped = 0.0, peak = 0.0
+                for column in 0 ..< bands { peak = Swift.max(peak, abs(Double(frame[column]))) }
+                for row in 0 ..< bands where row >= count {
                     var coefficient = 0.0
                     for column in 0 ..< bands { coefficient += Double(basis[row * bands + column]) * Double(frame[column]) }
-                    total += coefficient * coefficient
-                    if row >= count { dropped += coefficient * coefficient }
+                    dropped += coefficient * coefficient
                 }
+                // A frame of zeros has nothing dropped.
+                if peak > 0 { loss = Swift.max(loss, dropped.squareRoot() / peak) }
                 try context.check()
             }
         }
-        let loss = fullRank ? 0 : (total > 0 ? (dropped / total).squareRoot() : 1)
+        // Without a signal nothing bounds what is dropped: everything may be.
+        let predicted = fullRank ? InversionRoundOff.logarithm : (context.samples != nil ? loss + InversionRoundOff.logarithm : 1)
         return [InversionCondition(
             name: "full rank",
             theorem: "the orthonormal DCT-II is undone by its transpose when it is square: as many coefficients as bands. With fewer, what the dropped coefficients carried is gone",
             quantity: "coefficients kept minus bands (\(count) of \(bands))",
             observed: Double(count - bands), holds: fullRank, margin: Double(count - bands),
-            predictedError: Swift.min(loss + InversionRoundOff.logarithm, 1))]
+            predictedError: predicted)]
     }
 
-    /// The mel spectrum through the coefficients and back to as many bands as it had. As every
-    /// requirement of an invertible stage, it runs in the background, never on the analysis thread,
-    /// and it allocates and compiles plans.
+    /// The mel spectrum through the coefficients and back to as many bands as it had. The stage is
+    /// first lowered where it stands, as for the conditions. As every requirement of an invertible
+    /// stage, it runs in the background, never on the analysis thread, and it allocates and compiles
+    /// plans.
     public func inversionRoundTrip(in context: InversionContext) throws(DSPError) -> InversionRoundTrip? {
+        _ = try context.probeFrames(after: stageDescriptions)
         guard context.samples != nil else { return nil }
         let original = try context.frames()
         guard let bands = original.first?.count, count <= bands else { return nil }
@@ -213,15 +226,19 @@ struct DecibelsInversion<Values: LinearValued>: InvertibleStage {
         try base.lower(&context)
     }
 
-    /// The linear value the floor stands for.
-    private var linearFloor: Double {
-        base.reference * pow(10, base.floor / (Values.valuesTag == .power ? 10 : 20))
+    /// The linear value the floor stands for, from the reference and the floor as the node uses
+    /// them.
+    private static func linearFloor(reference: Float, floor: Float) -> Double {
+        Double(reference) * pow(10, Double(floor) / (Values.valuesTag == .power ? 10 : 20))
     }
 
     func inversionConditions(in context: InversionContext) throws(DSPError) -> [InversionCondition] {
+        // The values the stage is lowered with, checked as its lowering checks them, with or without
+        // samples: a report of a stage that cannot be attached is refused as the stage is.
+        let (reference, floor) = try Decibels.checked(reference: base.reference, floor: base.floor, isPower: Values.valuesTag == .power)
         guard context.samples != nil else { return [] }
         let frames = try context.frames()
-        let limit = linearFloor
+        let limit = DecibelsInversion.linearFloor(reference: reference, floor: floor)
         var atFloor = 0, total = 0, lost = 0.0, largest = 0.0, hasSilentFrame = false
         for frame in frames {
             var peak = 0.0, floored = false

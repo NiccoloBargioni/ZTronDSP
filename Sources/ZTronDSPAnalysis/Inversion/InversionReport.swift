@@ -70,12 +70,19 @@ public struct InversionRoundTrip: Hashable, Sendable {
 
 /// The error of a round trip, measured (INV-2).
 ///
+/// A value single precision does not hold, NaN or ±∞, on either side of the comparison is a
+/// comparison that failed (INV-5): it errs by `Float.greatestFiniteMagnitude`, and an original
+/// that is not finite counts as that much. Every figure is then finite, but for two: the ratio
+/// is +∞ where every error is 0, and the relative error is +∞ where an error is held against a
+/// signal that is zero everywhere.
+///
 /// An immutable value, usable on any thread; it does not allocate.
 public struct InversionMeasurement: Hashable, Sendable {
     /// `10·log₁₀(Σ original² / Σ error²)`, in decibels. Infinite for a round trip that is exact
     /// bit for bit; 0 when there was nothing to compare.
     public let signalToNoiseRatio: Double
-    /// The largest magnitude of `original − reconstruction`.
+    /// The largest magnitude of `original − reconstruction`: `Float.greatestFiniteMagnitude`
+    /// where either is not a finite number.
     public let largestError: Double
     /// The largest error relative to the largest value it is held against: the peak of the
     /// signal for samples, the maximum of its own frame for frames (§6.1). A frame whose
@@ -101,13 +108,18 @@ public struct InversionMeasurement: Hashable, Sendable {
         var silentError = 0.0
         let frame = roundTrip.frameLength
         var start = 0
+        // A value single precision does not hold is a comparison that failed (INV-5): it errs by the edge of the range, and
+        // an original that is not finite counts as that much.
+        let edge = Double(Float.greatestFiniteMagnitude)
         // Frame by frame; samples are one frame.
         let span = frame > 1 ? frame : Swift.max(count, 1)
         while start < count {
             let end = Swift.min(start + span, count)
             var frameError = 0.0, framePeak = 0.0
             for index in start ..< end {
-                let value = Double(roundTrip.original[index]), error = value - Double(roundTrip.reconstruction[index])
+                let original = roundTrip.original[index], restored = roundTrip.reconstruction[index]
+                let value = original.isFinite ? Double(original) : edge
+                let error = original.isFinite && restored.isFinite ? Double(original) - Double(restored) : edge
                 power += value * value
                 noise += error * error
                 frameError = Swift.max(frameError, abs(error))
@@ -147,9 +159,12 @@ public struct InversionReport: Hashable, Sendable {
     public let inverse: String
     /// The conditions, each with its theorem, its verdict and its margin.
     public let conditions: [InversionCondition]
-    /// The relative error the conditions predict: the sum of what each accounts for. It can
-    /// exceed 1: an inverse that returns a floor where the signal lay below it, or the image
-    /// of what aliased, is further from the signal than silence is.
+    /// The relative error the conditions predict: the sum of what each accounts for, an upper
+    /// bound on `measuredError.relativeError` (CR-040 item 9). It can exceed 1: an inverse that
+    /// returns a floor where the signal lay below it, or the image of what aliased, is further
+    /// from the signal than silence is. It is +∞ where no relative bound speaks: a round trip
+    /// that left the range of single precision, a frame below the normal range, or a signal
+    /// held against its own silence.
     public let predictedError: Double
     /// The error of the round trip on the signal supplied; `nil` without one.
     public let measuredError: InversionMeasurement?
@@ -276,22 +291,32 @@ public protocol InvertibleStage: StageValue {
 extension InvertibleStage {
     /// The inversion report of the stage on `samples` (§6.13).
     ///
+    /// After the stage's own conditions, a report with a round trip states two that every round
+    /// trip has (INV-5): "a finite round trip", necessary, which fails where a value that entered
+    /// the stage or one that came back is not a number single precision holds, and "values in the
+    /// normal range", not necessary, which fails for a frame (the whole signal, for samples) whose
+    /// largest value lies below `Float.leastNormalMagnitude`. Either predicts +∞ when it fails: no
+    /// relative bound speaks there.
+    ///
     /// The work runs on the background executor (BG-1): the call may be made from any context, the
     /// main actor included, and can be cancelled (BG-3). A condition that fails is part of the
     /// report, not an error (INV-3). It allocates, in the background.
     ///
     /// - Parameters:
     ///   - samples: the signal a condition about the signal is evaluated on, and the round
-    ///     trip measured on. Without one the report holds the conditions that do not depend
-    ///     on a signal and no measured error.
+    ///     trip measured on: finite values (NUM-1). Without one the report holds the conditions
+    ///     that do not depend on a signal and no measured error.
     ///   - sampleRate: values per second of `samples`: positive and finite.
+    /// - Throws: `DSPError.invalidParameter` for a sample rate that is not positive and finite, or
+    ///   a sample that is not finite (named by its index), and what the stage's requirements throw.
     public func inversionReport(for samples: [Float]? = nil, sampleRate: Double = 48_000) async throws(DSPError) -> InversionReport {
         try await report(samples: samples, sampleRate: sampleRate, upstream: [])
     }
 
     /// The inversion report of the stage where it follows `upstream`: the samples are sent through
     /// `upstream` first, and the stage is examined on what arrives. As the report without `after:`,
-    /// the work runs on the background executor, from any context, and allocates.
+    /// it states the two conditions of the values of its round trip, the work runs on the
+    /// background executor, from any context, and allocates, and it refuses the same samples.
     public func inversionReport<Domain>(
         for samples: [Float]? = nil, sampleRate: Double = 48_000, after upstream: Pipeline<Samples, Domain>
     ) async throws(DSPError) -> InversionReport {
@@ -303,14 +328,58 @@ extension InvertibleStage {
         guard sampleRate > 0, sampleRate.isFinite else {
             throw .invalidParameter(stage: .none, parameter: "sampleRate", reason: "a sample rate is positive and finite, not \(sampleRate)")
         }
+        if let samples { try FiniteValues.check(samples, named: "samples", because: "a report is made of finite values (NUM-1)") }
         return try await BackgroundWork.run { checkpoint throws(DSPError) in
             let context = InversionContext(samples: samples, sampleRate: sampleRate, upstream: upstream, checkpoint: checkpoint)
             let conditions = try stage.inversionConditions(in: context)
             try checkpoint.check()
             let roundTrip = try stage.inversionRoundTrip(in: context)
             let values = roundTrip.map { $0.frameLength > 1 ? 1.0 : sampleRate } ?? sampleRate
-            return InversionReport(stage: Self.stageName, inverse: Inverse.stageName, conditions: conditions, roundTrip: roundTrip, sampleRate: values)
+            // What the values of the round trip allow (INV-5): a report made here states it; one built outside the
+            // package with the public initialiser keeps the conditions it is given.
+            let stated = conditions + (roundTrip.map { InversionCondition.ofValues(in: $0) } ?? [])
+            return InversionReport(stage: Self.stageName, inverse: Inverse.stageName, conditions: stated, roundTrip: roundTrip, sampleRate: values)
         }
+    }
+}
+
+// MARK: The values of a round trip (D9.6)
+
+extension InversionCondition {
+    /// The two conditions every round trip the package measures states, after the stage's own (INV-5): its values are
+    /// numbers single precision holds, and its frames lie in the normal range.
+    static func ofValues(in roundTrip: InversionRoundTrip) -> [InversionCondition] {
+        let count = roundTrip.original.count
+        var notFinite = 0
+        for value in roundTrip.original where !value.isFinite { notFinite += 1 }
+        for value in roundTrip.reconstruction where !value.isFinite { notFinite += 1 }
+        // Frame by frame, as the measurement holds them; samples are one frame.
+        let span = roundTrip.frameLength > 1 ? roundTrip.frameLength : Swift.max(count, 1)
+        var frames = 0, subnormal = 0, start = 0
+        while start < count {
+            let end = Swift.min(start + span, count)
+            var largest: Float = 0
+            for index in start ..< end where roundTrip.original[index].isFinite {
+                largest = Swift.max(largest, abs(roundTrip.original[index]))
+            }
+            if largest > 0, largest < .leastNormalMagnitude { subnormal += 1 }
+            frames += 1
+            start = end
+        }
+        return [
+            InversionCondition(
+                name: "a finite round trip",
+                theorem: "every value that entered the stage and every value that came back is a number single precision holds (NUM-1, INV-5): a stage or an inverse whose result left that range did not return its input, and no relative bound speaks about it",
+                quantity: "values of the round trip that are not finite (\(notFinite) of \(2 * count))",
+                observed: Double(notFinite), holds: notFinite == 0, margin: Double(-notFinite),
+                predictedError: notFinite == 0 ? 0 : .infinity),
+            InversionCondition(
+                name: "values in the normal range",
+                theorem: "single precision rounds in proportion to a value only from Float.leastNormalMagnitude up; below it every operation errs by up to 2⁻¹⁴⁹ whatever the value, so no relative bound speaks about a frame whose largest value lies there. Exactness does not depend on it: an exact pair returns such values bit for bit",
+                quantity: "frames whose largest value lies below Float.leastNormalMagnitude (\(subnormal) of \(frames))",
+                observed: Double(subnormal), holds: subnormal == 0, margin: Double(-subnormal), isNecessary: false,
+                predictedError: subnormal == 0 ? 0 : .infinity),
+        ]
     }
 }
 

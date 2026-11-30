@@ -219,6 +219,53 @@ struct TempogramTests {
         print("measured WP-526/527: the non-finite fixture as a curve of 1 024 values, four tempograms: \(compared) columns, \(notFinite) values not finite, \(unequal) columns not those of the curve with its 3 values at 0")
     }
 
+    // MARK: A curve at the top of the range (D6, CR-040 item 1)
+
+    /// A-12, A-14: the click track's novelty curve times s = 10²⁰ and s = 0.5 · greatestFiniteMagnitude / its peak,
+    /// through the public path: every value finite; the autocorrelation coefficients within 10⁻⁶ of those of the
+    /// curve; the Fourier magnitudes those of the curve times s, saturated, within 10⁻⁶ of their largest times s.
+    @Test(arguments: ["autocorrelation", "fourier"], [FrameAlignment.causal, .centered])
+    func aTempogramDoesNotDependOnTheScaleOfItsCurve(method: String, alignment: FrameAlignment) throws {
+        let clicks = TestSignal.clickTrack(beatsPerMinute: 120, sampleRate: 48_000, count: 9 * 48_000)
+        let novelty = Pipeline { STFT(frame: 2_048, hop: 512); Power(); MelScale(bands: 128); Decibels(); OnsetStrength() }
+        let curve: [ScalarFrame] = try novelty.process(clicks, format: mono48)
+        let peak = Double(curve.map { $0.value }.max() ?? 0)
+        #expect(peak > 1, "the curve peaks at \(peak)")
+        let step = method == "fourier" ? Tempogram(.fourier, window: 64, alignment: alignment) : Tempogram(.autocorrelation, window: 64, alignment: alignment)
+        func columns(_ scale: Double, _ tempogram: Tempogram) throws -> [[Float]] {
+            try novelty.appending(Gain(.linear(scale), ramp: 0)).appending(tempogram).process(clicks, format: mono48)
+        }
+        let plain = try columns(1, step)
+        let largest = Double(Float.greatestFiniteMagnitude)
+        let plainValues = plain.flatMap { $0 }
+        var worst: [Double] = []
+        for scale in [1e20, 0.5 * largest / peak] {
+            let factor = Double(Float(scale))
+            let scaled = try columns(scale, step)
+            let values = scaled.flatMap { $0 }
+            let notFinite = values.filter { !$0.isFinite }.count
+            #expect(scaled.count == plain.count && scaled.count > 700 && notFinite == 0, "\(method), \(alignment), × \(scale): \(notFinite) of \(values.count) values not finite")
+            guard values.count == plainValues.count else { continue }
+            if method == "fourier" {
+                let top = (plainValues.map { abs(Double($0)) }.max() ?? 0) * factor
+                let wanted = plainValues.map { Swift.min(Double($0) * factor, largest) }
+                expectClose(values, wanted, .absolute(1e-6 * top), "\(method), \(alignment), × \(scale)")
+                worst.append(zip(values, wanted).map { abs(Double($0) - $1) }.max().map { $0 / top } ?? 0)
+            } else {
+                expectClose(values, plainValues, .absolute(1e-6), "\(method), \(alignment), × \(scale)")
+                worst.append(zip(values, plainValues).map { abs(Double($0) - Double($1)) }.max() ?? 0)
+            }
+        }
+        if method == "autocorrelation" {
+            // The floor is held against the energy of the window in its own units, not against the lags of the
+            // scaled window the transform computes.
+            let floored = try columns(1e20, Tempogram(AutocorrelationTempogram(floor: 1e30), window: 64, alignment: alignment))
+            let unfloored = try columns(1e20, step)
+            #expect(floored.count == plain.count && floored == unfloored, "a floor of 10³⁰ lies far under the energy of every window of the curve times 10²⁰")
+        }
+        print("measured D6 (A-12, A-14): \(method) tempogram, window 64, \(alignment), the click track's curve (peak \(peak)) times 10²⁰ and times 0.5 · FLT_MAX / its peak: off the curve's own by \(worst) (\(method == "fourier" ? "of the largest magnitude times the scale" : "of a coefficient"))")
+    }
+
     // MARK: Alignment and latency
 
     @Test func aCentredColumnIsTheCausalOneOfHalfAWindowLater() throws {
@@ -339,6 +386,50 @@ struct TempogramTests {
         #expect(throws: DSPError.self) { _ = try FourierTempogram().makeTransform(window: 64, featureRate: 100, range: 300 ... 30.5 + 269.5) }
     }
 
+    /// D1: a floor single precision holds as 0 or as +∞ is refused, when the pipeline is attached
+    /// and by the transform for whoever calls it directly.
+    @Test func aFloorBeyondSinglePrecisionIsRefused() {
+        let curve = [Float](repeating: 1, count: 600)
+        for floor in [1e-40, 3.5e38] {
+            let message = errorMessage { _ = try columns(of: curve, rate: 93.75, Tempogram(AutocorrelationTempogram(floor: floor))) }
+            #expect(message?.contains("Invalid parameter floor") == true && message?.contains("single precision") == true, "\(floor): \(message ?? "attached")")
+            let direct = errorMessage { _ = try AutocorrelationTempogram(floor: floor).makeTransform(window: 384, featureRate: 93.75, range: 30 ... 300) }
+            #expect(direct?.contains("Invalid parameter floor") == true && direct?.contains("single precision") == true, "\(floor): \(direct ?? "made")")
+        }
+    }
+
+    /// D13 (BL-12): a feature rate whose tempi are no numbers, too large for `60 · featureRate` or subnormal, is refused
+    /// naming `featureRate`, by both methods' transforms; a normal rate whose lags hold no tempo of the range names
+    /// `range`, and a rate of 100 values per second makes both transforms.
+    @Test func aFeatureRateWithoutTemposIsNamed() {
+        /// The parameter each method's transform names in refusing `rate`, or `nil` where it is made.
+        func named(_ rate: Double) -> [String?] {
+            var parameters: [String?] = []
+            for fourier in [false, true] {
+                do throws(DSPError) {
+                    if fourier {
+                        _ = try FourierTempogram().makeTransform(window: 64, featureRate: rate, range: 30 ... 300)
+                    } else {
+                        _ = try AutocorrelationTempogram().makeTransform(window: 64, featureRate: rate, range: 30 ... 300)
+                    }
+                    parameters.append(nil)
+                } catch {
+                    guard case .invalidParameter(_, let parameter, _) = error else {
+                        parameters.append("not invalidParameter: \(error)")
+                        continue
+                    }
+                    parameters.append(parameter)
+                }
+            }
+            return parameters
+        }
+        for rate in [Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude / 30, Double.leastNonzeroMagnitude, Double.leastNormalMagnitude / 2] {
+            #expect(named(rate) == ["featureRate", "featureRate"], "\(rate)")
+        }
+        #expect(named(Double.leastNormalMagnitude) == ["range", "range"], "a normal rate: its lags hold no tempo of 30 … 300")
+        #expect(named(100) == [nil, nil], "100 values per second")
+    }
+
     // MARK: Cold start (ACT-10)
 
     @Test func aColdStartRefillsTheWindow() throws {
@@ -366,5 +457,19 @@ struct TempogramTests {
                 .tap { $0.tempogram(.autocorrelation, window: 128, alignment: .centered).emit(to: centred) }
                 .tap { $0.tempogram(.fourier(resolution: 8), window: 100, taper: .hamming, alignment: .centered).emit(to: fine) })
         #expect(lags.frames > 600 && bins.frames > 600 && centred.frames > 900 && fine.frames > 900, "\(lags.frames), \(bins.frames), \(centred.frames), \(fine.frames) columns")
+        // Above the band (D6): the same taps on the curve times 2¹⁰⁰. The audit repeats one block, and a block of 512
+        // samples repeated gives the same frame again and again, whose rises are 0: blocks of 4 096 give a curve that
+        // moves.
+        let loudLags = CountingSink<TempoSpectrum>(), loudBins = CountingSink<TempoSpectrum>(), loudCentred = CountingSink<TempoSpectrum>()
+        let loudFine = CountingSink<TempoSpectrum>()
+        try expectNoAllocationsRunning(
+            Pipeline().stft(frame: 2_048, hop: 512).power().melScale(bands: 128).decibels().onsetStrength().appending(Gain(.linear(0x1p100), ramp: 0))
+                .tap { $0.tempogram(.autocorrelation).emit(to: loudLags) }
+                .tap { $0.tempogram(.fourier).emit(to: loudBins) }
+                .tap { $0.tempogram(.autocorrelation, window: 128, alignment: .centered).emit(to: loudCentred) }
+                .tap { $0.tempogram(.fourier(resolution: 8), window: 100, taper: .hamming, alignment: .centered).emit(to: loudFine) },
+            blockSize: 4_096, blocks: 250)
+        #expect(loudLags.frames > 1_600 && loudBins.frames > 1_600 && loudCentred.frames > 1_600 && loudFine.frames > 1_600,
+                "\(loudLags.frames), \(loudBins.frames), \(loudCentred.frames), \(loudFine.frames) columns")
     }
 }

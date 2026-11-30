@@ -192,6 +192,24 @@ struct MetalMedianFilterTests {
         #expect(MemoryLayout<MedianUniforms>.stride == 32, "eight unsigned integers, as the kernel declares")
     }
 
+    /// Fix cycle 1 of M5b, D3 (B-29, A-NB15): a column holds at most 2²⁴ values, as a lane of the
+    /// CPU median does; past that bound the filter refuses, even with no columns to filter, where
+    /// it used to return nothing.
+    @Test func aColumnLongerThanALaneIsRefused() async throws {
+        let median = try await filter()
+        for rows in [(1 << 24) + 1, Int.max, 0, -1] {
+            var thrown: DSPError?
+            do throws(DSPError) { _ = try median.filter([], rowCount: rows, kernel: 3, along: .time) } catch { thrown = error }
+            guard case .invalidParameter(_, let parameter, let reason)? = thrown else {
+                Issue.record("a row count of \(rows) is refused with invalidParameter, not \(thrown.map { "\($0)" } ?? "filtered")")
+                continue
+            }
+            #expect(parameter == "rowCount" && reason == "a column holds between 1 and 16 777 216 values (2²⁴), as a lane of the CPU median does, not \(rows)",
+                    "\(rows): \(parameter): \(reason)")
+        }
+        #expect(try median.filter([], rowCount: 1 << 24, kernel: 3, along: .frequency).isEmpty, "2²⁴ values a column and no column: nothing out")
+    }
+
     @Test func aCancelledTaskStopsTheFilterBetweenTwoRuns() async throws {
         let median = try await filter()
         let input = spectrogram(rows: 16, columns: 16, seed: 3, ties: false)

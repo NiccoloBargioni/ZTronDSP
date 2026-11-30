@@ -21,6 +21,13 @@ import ZTronDSPCore
 ///   the hop is longer than that); with `alignment: .centered` the look-ahead of the time
 ///   median, `(timeKernel − 1) / 2` hops, comes on top. The recipe declares the sum (REAL-5):
 ///   one frame, less a hop, plus the look-ahead. The output begins with that many zeros.
+/// - **Settling.** Beyond its latency the recipe settles in the sum of its three steps'
+///   settling times (SWAP-2): the analysis frame, `frame` less the transform's own latency
+///   (half a frame when the recipe frames centred, none when it frames causally); the time
+///   median, `timeKernel − 1` hops less its look-ahead; the synthesis, `⌈frame / hop⌉` hops.
+///   At the defaults that is 1 024 + 15 360 + 2 048 = 18 432 samples, 0.384 s at 48 kHz.
+///   Switched on again, the recipe is pre-rolled for its latency and that sum, the sum at
+///   most one second (ACT-7).
 /// - **The start of the stream.** A masked first frame must not be divided by the edge of one
 ///   window, so the recipe frames the signal in the way that gives its first samples full
 ///   window sums: centred, with the start of the signal reflected, when the median is causal;

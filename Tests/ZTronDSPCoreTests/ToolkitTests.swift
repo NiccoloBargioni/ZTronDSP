@@ -828,3 +828,104 @@ struct RateChangeTests {
         }
     }
 }
+
+/// A stage whose lowering narrows `value` by the lowering form of `StageValidation.singlePrecision`,
+/// and refuses itself, naming `returned`, where the `Float` it gets back is not `Float(value)` bit
+/// for bit.
+private struct Narrowing: SequenceStage {
+    let value: Double
+
+    func lower(_ context: inout LoweringContext) throws(DSPError) {
+        let narrow = try StageValidation.singlePrecision(value, named: "level", in: context)
+        guard narrow.bitPattern == Float(value).bitPattern else { throw context.invalid("returned", "\(value) came back as \(narrow)") }
+        context.emit(.gain(factor: 1, ramp: 0))
+    }
+}
+
+/// A stage whose lowering checks `length` by `StageValidation.transformLength` and allocates
+/// nothing of that length.
+private struct Lengths: SequenceStage {
+    let length: Int
+
+    func lower(_ context: inout LoweringContext) throws(DSPError) {
+        _ = try StageValidation.transformLength(length, named: "frame", in: context)
+        context.emit(.gain(factor: 1, ramp: 0))
+    }
+}
+
+@Suite("The ranges StageValidation holds a value to (fix cycle 1 of M5b)")
+struct StageValidationRangeTests {
+    private let samples = TestSignal.whiteNoise(count: 256, seed: 342)
+
+    /// The error the pipeline reports when `stage` is attached, or `nil` when it is attached.
+    private func refusal<S: SequenceStage>(_ stage: S) -> DSPError? {
+        do {
+            _ = try Pipeline { stage }.process(samples, format: SignalFormat(sampleRate: 48_000))
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private func failure(_ result: Result<Float, DSPError>) -> DSPError? {
+        if case .failure(let error) = result { return error }
+        return nil
+    }
+
+    static let singlePrecisionCases: [(Double, Bool)] = [
+        (Double(Float.greatestFiniteMagnitude), true), (-Double(Float.greatestFiniteMagnitude), true),
+        (Double(Float.greatestFiniteMagnitude).nextUp, false), (3.5e38, false), (1e39, false),
+        (Double.greatestFiniteMagnitude, false), (-Double.greatestFiniteMagnitude, false),
+        (Double(Float.leastNormalMagnitude), true), (-Double(Float.leastNormalMagnitude), true),
+        (Double(Float.leastNormalMagnitude).nextDown, false), (1e-40, false), (1e-46, false), (5e-324, false),
+        (0, true), (-0.0, true), (.nan, false), (.infinity, false), (-.infinity, false),
+    ]
+
+    /// D1 (A-10, A-18, A-20, B-20, A-32, B-28, A-35): a `Double` the signal path uses in single
+    /// precision passes where `Float` holds it as itself, and is refused, by both forms, where it
+    /// would become an infinity, 0 or a subnormal.
+    @Test(arguments: StageValidationRangeTests.singlePrecisionCases)
+    func aDoubleIsUsedInSinglePrecisionOnlyWhereItFits(value: Double, accepted: Bool) {
+        let attached = refusal(Narrowing(value: value))
+        let direct = Result { () throws(DSPError) -> Float in try StageValidation.singlePrecision(value, named: "level") }
+        if accepted {
+            #expect(attached == nil, "\(value) is attached: \(attached.map { "\($0)" } ?? "")")
+            let narrow = try? direct.get()
+            #expect(narrow?.bitPattern == Float(value).bitPattern, "\(value) comes back as Float(\(value)), not \(narrow.map { "\($0)" } ?? "an error")")
+            return
+        }
+        let word = value.isFinite ? "single precision" : "finite"
+        for (form, error, stageName) in [("in a lowering", attached, "Narrowing" as String?), ("outside one", failure(direct), nil)] {
+            guard case .invalidParameter(let stage, let parameter, let reason)? = error else {
+                Issue.record("\(value) is refused \(form) with invalidParameter, not \(error.map { "\($0)" } ?? "nothing")")
+                continue
+            }
+            #expect(parameter == "level" && reason.contains(word), "\(value), \(form): \(parameter): \(reason)")
+            #expect(stage.stageName == stageName, "\(value), \(form): the stage is \(stage)")
+        }
+    }
+
+    /// D2.3 (A-24, A-NB20, A-NB22, BL-14; Verifier A's `t20HPSSExtremes`, Verifier B's
+    /// `t532Frame`): a transform takes at most 2²⁴ points. A longer length is refused before the
+    /// fast-length rule, so the nearest lengths that rule names are both at most 2²⁴ and
+    /// `Int.max`, which is not one, is never named as one.
+    @Test func theLongestTransformIsTwoToTheTwentyFour() {
+        #expect(refusal(Lengths(length: 1 << 24)) == nil, "2²⁴ is the longest transform")
+        #expect(refusal(Lengths(length: 15 << 20)) == nil, "15 · 2²⁰ is a transform length below it")
+        #expect(DSP.longestTransformLength == 16_777_216)
+        for length in [(1 << 24) + 1, 5 << 22, 3 << 23, 1 << 25, 1 << 40, Int.max] {
+            guard case .invalidParameter(let stage, let parameter, let reason)? = refusal(Lengths(length: length)) else {
+                Issue.record("\(length) is refused with invalidParameter")
+                continue
+            }
+            #expect(stage.stageName == "Lengths" && parameter == "frame" && reason.contains("at most 16 777 216"), "\(length): \(parameter): \(reason)")
+            #expect(!reason.contains("nearest"), "\(length) names no nearest length: \(reason)")
+        }
+        guard case .invalidParameter(_, let parameter, let reason)? = refusal(Lengths(length: (1 << 24) - 1)) else {
+            Issue.record("2²⁴ − 1 is refused with invalidParameter")
+            return
+        }
+        #expect(parameter == "frame" && reason.contains("the nearest are 15728640 and 16777216"), "\(reason)")
+        #expect(!reason.contains("9223372036854775807"), "\(reason)")
+    }
+}

@@ -37,6 +37,11 @@ public protocol TempogramTransform: AnyObject {
     /// One column from one window: `segment` holds the window's values with their mean
     /// removed and the window function applied; `column` takes `beatsPerMinute.count` values.
     /// The two do not overlap. No value written is NaN or infinite (NUM-1).
+    ///
+    /// Every value of `segment` is finite: a value that, with the mean removed or times the
+    /// window function, lies beyond single precision is ±`Float.greatestFiniteMagnitude`
+    /// (CR-040 item 1). The stock transforms keep their own arithmetic in range for every such
+    /// segment.
     func transform(_ segment: UnsafePointer<Float>, into column: UnsafeMutablePointer<Float>)
 }
 
@@ -50,7 +55,9 @@ public protocol TempogramTransform: AnyObject {
 /// An immutable value, usable on any thread.
 /// It does not allocate; `makeTransform` runs on the control context and allocates.
 public struct AutocorrelationTempogram: TempogramMethod {
-    /// The least value at lag 0, the energy of the windowed segment, that is divided by.
+    /// The least value at lag 0, the energy of the windowed segment, that is divided by: not
+    /// negative, and representable in single precision: 0, or between
+    /// `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude`.
     public let floor: Double
 
     /// The autocorrelation tempogram with `floor`, which `makeTransform` checks.
@@ -121,7 +128,9 @@ extension TempogramMethod where Self == FourierTempogram {
 ///   time is that of the newest one, and no latency is added. Or `.centered`: a column is
 ///   centred on the value its time names, as offline tools compute it, which is known
 ///   `window − window / 2 − 1` values later; that is the latency the step declares. The curve
-///   is then led in by a linear ramp from 0 over half a window, as those tools pad it.
+///   is then led in by a linear ramp from 0 over half a window, as those tools pad it. Its
+///   latency and its settling time add up to one window: from `window` values after a start
+///   on, a column holds only values that arrived since (STG-1).
 /// - After a start the first column appears once a whole window is held (ACT-10): `window`
 ///   values when causal, `window − window / 2` when centred.
 /// - It follows a novelty curve (O-9), whose values arrive at the feature rate. Downstream,

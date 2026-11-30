@@ -38,5 +38,5 @@ expect_status 1 "a block that holds one attribute of the two fails" check_fixtur
 expect_contains "… at the line of its #if" "block without both attributes: Sources/Leaf.swift:$block"
 
 expect_status 0 "the package's annotated leaf loops are those of Scripts/ci/perf-annotated.txt" python3 -I "$CHECK"
-expect_contains "… all of them" "perf annotations list: 25 functions annotated as listed"
+expect_contains "… all of them" "perf annotations list: 27 functions annotated as listed"
 finish

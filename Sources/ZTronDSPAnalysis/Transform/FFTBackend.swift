@@ -55,8 +55,9 @@ extension FFTPlan {
     public var binCount: Int { length / 2 + 1 }
 }
 
-/// The vDSP discrete Fourier transform (§6.4.1, §7.2 row 1). The length is a power of two from 2
-/// on, or `f·2ⁿ` with `f` of 3, 5 or 15 and `n ≥ 4`; the rule is applied by arithmetic.
+/// The vDSP discrete Fourier transform (§6.4.1, §7.2 row 1), up to 2²⁴ points
+/// (`DSP.longestTransformLength`). The length is a power of two from 2 on, or `f·2ⁿ` with `f`
+/// of 3, 5 or 15 and `n ≥ 4`; the rule is applied by arithmetic.
 ///
 /// An immutable value, usable on any thread; it does not allocate. `makePlan` runs on the
 /// control context and allocates.
@@ -64,10 +65,10 @@ public struct VDSPFFTBackend: FFTBackend {
     /// The vDSP transform; there is nothing to set.
     public init() {}
 
-    /// True for a power of two from 2 on, or `f·2ⁿ` with `f` of 3, 5 or 15 and `n ≥ 4`: by
-    /// arithmetic (E-09).
+    /// True for a power of two from 2 on, or `f·2ⁿ` with `f` of 3, 5 or 15 and `n ≥ 4`, up to
+    /// 2²⁴ points (`DSP.longestTransformLength`): by arithmetic (E-09).
     public func supports(length: Int) -> Bool {
-        DSP.isFastLength(length)
+        length <= DSP.longestTransformLength && DSP.isFastLength(length)
     }
 
     /// The vDSP setups of `length` points, forward and inverse, with their work buffers.
@@ -87,6 +88,9 @@ enum TransformLength {
     static func admit(_ length: Int, parameter: String = "length") throws(DSPError) {
         guard length >= 1 else {
             throw .invalidParameter(stage: .none, parameter: parameter, reason: "a length of \(length) holds no sample")
+        }
+        guard length <= DSP.longestTransformLength else {
+            throw .invalidParameter(stage: .none, parameter: parameter, reason: "a transform takes at most 16 777 216 points (2²⁴), not \(length)")
         }
         guard DSP.isFastLength(length) else {
             let nearest = [DSP.previousFastLength(length), DSP.nextFastLength(length)].compactMap { $0 }.map(String.init)

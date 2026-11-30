@@ -52,20 +52,26 @@ public struct MetalMedianFilter: Sendable {
     ///   - values: the spectrogram, `rowCount` values per column, column after column, as a
     ///     `FeedSnapshot` holds it. Values that are not numbers give unspecified results, as
     ///     they do for a sort (NUM-1 keeps them out).
-    ///   - rowCount: values per column: the bins.
+    ///   - rowCount: values per column: the bins, from 1 to 2²⁴, as a lane of the CPU median
+    ///     holds them.
     ///   - kernel: how many values the median is taken over: odd, from 1 to
     ///     `MedianNetwork.maximumCount`.
     ///   - axis: along time or along frequency.
     ///   - checkpoint: the checkpoint of the background work this call is part of, when it is;
     ///     a cancelled task then stops the filter between two runs of columns.
     /// - Returns: as many values, in the same order.
-    /// - Throws: `invalidParameter` for values that do not fill whole columns or a kernel that
-    ///   is not odd or out of range; `resourceAllocationFailed` when the device has no buffer
-    ///   for the spectrogram; `backendUnavailable` when the device fails; `cancelled`.
+    /// - Throws: `invalidParameter` for a row count outside 1 … 2²⁴, values that do not fill
+    ///   whole columns, or a kernel that is not odd or out of range; `resourceAllocationFailed`
+    ///   when the device has no buffer for the spectrogram; `backendUnavailable` when the device
+    ///   fails; `cancelled`.
     public func filter(
         _ values: [Float], rowCount: Int, kernel: Int, along axis: Axis, checkpoint: BackgroundWork.Checkpoint? = nil
     ) throws(DSPError) -> [Float] {
-        guard rowCount >= 1, values.count % rowCount == 0 else {
+        guard rowCount >= 1, rowCount <= 1 << 24 else {
+            throw .invalidParameter(
+                stage: .none, parameter: "rowCount", reason: "a column holds between 1 and 16 777 216 values (2²⁴), as a lane of the CPU median does, not \(rowCount)")
+        }
+        guard values.count % rowCount == 0 else {
             throw .invalidParameter(stage: .none, parameter: "values", reason: "\(values.count) values do not fill columns of \(rowCount)")
         }
         let network = try MedianNetwork(count: kernel)

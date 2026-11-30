@@ -160,6 +160,15 @@ struct SpectralCentroidTests {
             == .spectrum(axis: .linear, values: .magnitude), "the measuring spelling keeps the domain")
     }
 
+    /// D1: a floor single precision holds as 0 or as +∞ is refused when the pipeline is attached.
+    @Test func aFloorBeyondSinglePrecisionIsRefused() {
+        let signal = TestSignal.sine(frequency: 3_000, sampleRate: 48_000, count: 4_096)
+        for floor in [1e-40, 3.5e38] {
+            let message = errorMessage { let _: [ScalarFrame] = try Pipeline { stft; Magnitude(); SpectralCentroid(floor: floor) }.process(signal, format: mono48) }
+            #expect(message?.contains("Invalid parameter floor") == true && message?.contains("single precision") == true, "\(floor): \(message ?? "attached")")
+        }
+    }
+
     @Test @MainActor func switchedOffItSuspendsOrStopsMeasuring() throws {
         let value = StateBox(Float(-1)), sink = CollectingSink<Scalar>()
         let after = CollectingSink<Spectrum<LinearFrequency, MagnitudeValues>>()

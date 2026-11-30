@@ -123,6 +123,28 @@ struct PartitionedStructureTests {
         #expect(real.allSatisfy { $0 == 7 })
     }
 
+    /// D5 (step 8; CR-040 item 1): the accessor reports the transform of the taps as given, though
+    /// the kernel holds the transform of the taps times 2⁻ᵗ. For 512 taps of
+    /// `greatestFiniteMagnitude / 1 024`, whose transform the kernel could not hold as it was, the
+    /// definition in double precision within 10⁻⁶ of the largest bin; for the taps `[±gFM, ±gFM]`,
+    /// whose bin 0 is ±2 · gFM, the largest float of its sign there.
+    @Test func theSpectraOfLargeTapsAreReportedAsTheyAre() {
+        let largest = Float.greatestFiniteMagnitude
+        let taps = [Float](repeating: largest / 1_024, count: 512)
+        let held = spectrum(partitioned(taps, partition: 512), 0, partition: 512)
+        let expected = transform(taps, partition: 512, index: 0)
+        let peak = zip(expected.real, expected.imaginary).map { ($0 * $0 + $1 * $1).squareRoot() }.max()!
+        #expect(held.count == 1 && held.real.allSatisfy { $0.isFinite } && held.imaginary.allSatisfy { $0.isFinite }, "\(held.real.prefix(4))")
+        for (name, actual, reference) in [("real", held.real, expected.real), ("imaginary", held.imaginary, expected.imaginary)] {
+            let error = zip(actual, reference).map { abs(Double($0) - $1) }.max()! / peak
+            #expect(error <= 1e-6, "\(name) part: \(error) of the largest bin")
+        }
+        for sign in [Float(1), -1] {
+            let beyond = spectrum(partitioned([sign * largest, sign * largest], partition: 8), 0, partition: 8)
+            #expect(beyond.real[0] == sign * largest && beyond.real.allSatisfy { $0.isFinite } && beyond.imaginary.allSatisfy { $0.isFinite }, "bin 0 is \(sign) · 2 · gFM: \(beyond.real)")
+        }
+    }
+
     @Test func thePartitionMustBeAPowerOfTwoFromEightUp() {
         let taps = noiseTaps(100)
         for partition in [8, 16, 64, 1_024] { #expect(!partitioned(taps, partition: partition).isNull, "\(partition)") }
@@ -240,17 +262,135 @@ struct PartitionedKernelTests {
         expectClose(rig.run(input, .fixed(128)), first, .deviationBelow(decibels: -100))
     }
 
+    // MARK: The range of single precision (fix cycle 1 of M5b, D5)
+
+    /// The direct convolution in double precision, each value held to the range of single
+    /// precision, as the kernel returns it.
+    private func clampedReference(_ x: [Float], _ taps: [Float]) -> [Double] {
+        let largest = Double(Float.greatestFiniteMagnitude)
+        return Reference.convolve(x, taps).map { Swift.min(Swift.max($0, -largest), largest) }
+    }
+
+    /// Every value of `output` finite, and within 10⁻⁶ · max|x| · ‖h‖₁ of the clamped reference.
+    /// Returns the largest distance, in units of max|x| · ‖h‖₁.
+    @discardableResult
+    private func expectWithinTheBound(_ output: [Float], _ x: [Float], _ taps: [Float], _ comment: String) -> Double {
+        let wild = output.filter { !$0.isFinite }.count
+        #expect(output.count == x.count && wild == 0, "\(comment): \(wild) values not finite")
+        let largest = x.reduce(0.0) { Swift.max($0, abs(Double($1))) }
+        let norm = taps.reduce(0.0) { $0 + abs(Double($1)) }
+        let reference = clampedReference(x, taps)
+        expectClose(output, reference, .absolute(1e-6 * largest * norm), comment)
+        return zip(output, reference).reduce(0.0) { Swift.max($0, abs(Double($1.0) - $1.1)) } / (largest * norm)
+    }
+
+    /// D5 (A-8, B-8; Verifier A's `e04ConvolveStage`, Verifier B's `t516…`): input at the top of
+    /// the range is convolved within it, on both paths and at every partition, 2²⁰ included: a
+    /// window is transformed scaled by a power of two of its own, the partitions are summed in the
+    /// units of the largest, the direct head convolves a scaled copy of what it reads, and the
+    /// output is scaled back once. Every value finite and within 10⁻⁶ · max|x| · ‖h‖₁ of the direct
+    /// convolution in double precision, held to ±`Float.greatestFiniteMagnitude`. Noise whose level
+    /// rises from 1 to 2¹²⁷, or falls from it, puts windows of other exponents side by side in the
+    /// delay line.
+    @Test(arguments: [(8, 8), (8, 441), (64, 64), (64, 441), (512, 512), (512, 441), (1 << 20, 1 << 20)])
+    func fullScaleInputIsConvolvedWithoutOverflow(partition: Int, block: Int) {
+        let largest = Float.greatestFiniteMagnitude
+        let huge = partition == 1 << 20
+        let count = huge ? 1 << 21 : 4_096
+        let average = [Float](repeating: huge ? 1.0 / 16 : 1.0 / 64, count: huge ? 16 : 64)
+        let sinc = windowedSinc(count: huge ? 16 : 300, cutoff: 0.1)
+        let noise = TestSignal.whiteNoise(count: count, seed: 5_161)
+        let rising = noise.indices.map { noise[$0] * Float(sign: .plus, exponent: 127 * $0 / (count - 1), significand: 1) }
+        let cases: [(name: String, x: [Float], taps: [Float])] = [
+            ("an impulse of gFM against \(average.count) taps of 1/\(average.count)", TestSignal.impulse(count: count, at: count / 3, amplitude: largest), average),
+            ("noise × gFM against a windowed sinc", noise.map { $0 * largest }, sinc),
+            ("noise × 10³⁰ against a windowed sinc", noise.map { $0 * 1e30 }, sinc),
+            ("noise × 2⁷⁰ against a windowed sinc", noise.map { $0 * 0x1p70 }, sinc),
+            ("noise rising from 1 to 2¹²⁷ against a windowed sinc", rising, sinc),
+            ("noise falling from 2¹²⁷ to 1 against a windowed sinc", Array(rising.reversed()), sinc),
+        ]
+        var worst = (distance: 0.0, name: "")
+        for (name, x, taps) in cases {
+            let output = partitioned(taps, partition: partition).run(x, .fixed(block))
+            let distance = expectWithinTheBound(output, x, taps, "\(name), partitions of \(partition), blocks of \(block)")
+            if distance >= worst.distance { worst = (distance, name) }
+        }
+        print("measured D5 (A-8, B-8): partitions of \(partition), blocks of \(block), 6 inputs at the top of the range: the largest distance from the direct convolution in double precision, held to the range, \(worst.distance) of max|x| · ‖h‖₁ (\(worst.name); bound 1e-6)")
+    }
+
+    /// D5 (B-8): taps at the top of the range, whose transform overflowed when the kernel was
+    /// made: B-8's full-scale sine against 512 taps of `greatestFiniteMagnitude / 1 024` (every
+    /// exact output at most half the largest float), and the single taps ±`greatestFiniteMagnitude`
+    /// on a sine of amplitude ½. Finite, within the same bound of the direct convolution.
+    @Test func fullScaleTapsAreConvolvedWithoutOverflow() {
+        let largest = Float.greatestFiniteMagnitude
+        let sine = TestSignal.sine(frequency: 1_000, sampleRate: 48_000, count: 4_096)
+        let half = TestSignal.sine(frequency: 1_000, sampleRate: 48_000, count: 4_096, amplitude: 0.5)
+        let cases: [(name: String, x: [Float], taps: [Float])] = [
+            ("a full-scale sine against 512 taps of gFM/1 024 (B-8)", sine, [Float](repeating: largest / 1_024, count: 512)),
+            ("a sine of ½ against [gFM]", half, [largest]),
+            ("a sine of ½ against [−gFM]", half, [-largest]),
+        ]
+        var worst = (distance: 0.0, name: "")
+        for (name, x, taps) in cases {
+            for (partition, block) in [(512, 512), (512, 441), (64, 64), (64, 441)] {
+                let output = partitioned(taps, partition: partition).run(x, .fixed(block))
+                let distance = expectWithinTheBound(output, x, taps, "\(name), partitions of \(partition), blocks of \(block)")
+                if distance >= worst.distance { worst = (distance, "\(name), partitions of \(partition), blocks of \(block)") }
+            }
+        }
+        print("measured D5 (B-8): 3 sets of taps at the top of the range, partitions of 512 and 64, blocks of 512, 64 and 441: the largest distance from the direct convolution in double precision, held to the range, \(worst.distance) of max|x| · ‖h‖₁ (\(worst.name); bound 1e-6)")
+    }
+
+    /// D5 (CR-040 item 1): an output beyond the range is the largest float of its sign. Noise ×
+    /// `greatestFiniteMagnitude` against 8 taps of 1 has true values up to 8 · 3.4 · 10³⁸: where the
+    /// reference lies beyond the range by more than the bound, the output is ±gFM exactly, and the
+    /// reference elsewhere. Against the tap `greatestFiniteMagnitude` the output is scaled back by
+    /// 2⁹⁷ · 2¹⁰⁸, more than one step of 2¹²⁷, and every value is ±gFM.
+    @Test func aResultBeyondTheRangeIsTheLargestFloat() {
+        let largest = Float.greatestFiniteMagnitude
+        let noise = TestSignal.whiteNoise(count: 4_096, seed: 5_162).map { $0 * largest }
+        let ones = [Float](repeating: 1, count: 8)
+        let reference = Reference.convolve(noise, ones)
+        let bound = 1e-6 * Double(largest) * 8
+        let beyond = reference.indices.filter { abs(reference[$0]) > Double(largest) + bound }
+        #expect(beyond.count > 1_000, "the reference leaves the range at \(beyond.count) values")
+        var unsaturated = 0
+        for (partition, block) in [(8, 8), (8, 441), (64, 64), (64, 441)] {
+            let output = partitioned(ones, partition: partition).run(noise, .fixed(block))
+            expectWithinTheBound(output, noise, ones, "8 taps of 1, partitions of \(partition), blocks of \(block)")
+            let saturated = beyond.filter { output[$0] == (reference[$0] > 0 ? largest : -largest) }
+            unsaturated += beyond.count - saturated.count
+            #expect(saturated.count == beyond.count, "partitions of \(partition), blocks of \(block): \(beyond.count - saturated.count) values beyond the range are not ±gFM")
+            let square = partitioned([largest], partition: partition).run(noise, .fixed(block))
+            let off = square.filter { abs($0) != largest }.count
+            #expect(off == 0 && square.contains { $0 == largest } && square.contains { $0 == -largest }, "noise × gFM against [gFM], partitions of \(partition), blocks of \(block): \(off) values not ±gFM")
+            unsaturated += off
+        }
+        print("measured D5 (CR-040 item 1): noise × gFM against 8 taps of 1: \(beyond.count) of 4 096 true values beyond the range; at partitions of 8 and 64, blocks of 8, 64 and 441, \(unsaturated) of them, and of the outputs against [gFM], not ±gFM")
+    }
+
     @Test func processingIsAllocationFree() {
         let rig = partitioned(windowedSinc(count: 2_001, cutoff: 0.05), partition: 256, channels: 2)
         let call = rig.arena(frames: 512)
+        // D5: noise × 2⁷⁰, and noise × gFM against the tap gFM, run the scaled branches.
+        let loud = partitioned(windowedSinc(count: 2_001, cutoff: 0.05), partition: 256, channels: 2)
+        let loudCall = loud.arena(frames: 512, amplitude: 0x1p70)
+        let top = partitioned([Float.greatestFiniteMagnitude], partition: 256, channels: 2)
+        let topCall = top.arena(frames: 512, amplitude: Double(Float.greatestFiniteMagnitude))
         expectNoAllocations {
             var round = 0
             while round < 1_000 {
                 // Whole partitions, parts of one, and the frames that complete one.
-                call.run(round % 4 == 0 ? 512 : (round % 4 == 1 ? 37 : (round % 4 == 2 ? 219 : 256)))
+                let frames: UInt32 = round % 4 == 0 ? 512 : (round % 4 == 1 ? 37 : (round % 4 == 2 ? 219 : 256))
+                call.run(frames)
+                loudCall.run(frames)
+                topCall.run(frames)
                 round += 1
             }
             call.reset(call.state)
+            loudCall.reset(loudCall.state)
+            topCall.reset(topCall.state)
         }
     }
 

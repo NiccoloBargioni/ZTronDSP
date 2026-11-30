@@ -27,7 +27,8 @@ struct DecimateInversionTests {
         let signal = tones([(440, 0.4), (2_500, 0.3), (4_700, 0.2)])
         let report = try await Decimate(by: 4).inversionReport(for: signal, sampleRate: 48_000)
         #expect(report.stage == "Decimate" && report.inverse == "Interpolate" && report.sampleRate == 48_000)
-        #expect(report.conditions.map { $0.name } == ["sampling theorem", "transition band", "pass-band ripple"])
+        #expect(report.conditions.map { $0.name } == ["sampling theorem", "transition band", "pass-band ripple", "above the state floor",
+                                                      "a signal longer than the filters reach", "a finite round trip", "values in the normal range"])
         let theorem = report.conditions[0], transition = report.conditions[1], ripple = report.conditions[2]
         #expect(theorem.holds && theorem.isNecessary && theorem.observed <= 1e-10 && theorem.margin >= 0, "the share at or above 6 kHz is \(theorem.observed)")
         #expect(theorem.theorem.contains("Shannon 1949") && theorem.quantity.contains("6000.0 Hz"))
@@ -76,7 +77,7 @@ struct DecimateInversionTests {
         // The decimator removes the tone above; nothing of it is folded into the band. What is
         // measured is the tone that is missing.
         let measured = try #require(report.measuredError)
-        expectClose(report.predictedError, truth.squareRoot(), .relative(0.12))
+        #expect(measured.relativeError <= report.predictedError, "measured \(measured.relativeError), predicted \(report.predictedError)")
         expectClose(pow(10, -measured.signalToNoiseRatio / 20), truth.squareRoot(), .relative(0.15), "measured: \(measured.signalToNoiseRatio) dB")
     }
 
@@ -113,7 +114,8 @@ struct DecimateInversionTests {
     @Test func aFactorOfOneIsNoStage() async throws {
         let noise = TestSignal.gaussianNoise(count: 8_000, seed: 539, standardDeviation: 0.2)
         let report = try await Decimate(by: 1).inversionReport(for: noise, sampleRate: 48_000)
-        #expect(report.conditions.map { $0.name } == ["sampling theorem"] && report.conditions[0].observed == 0 && report.isExactlyInvertible)
+        #expect(report.conditions.map { $0.name } == ["sampling theorem", "a finite round trip", "values in the normal range"] && report.conditions[0].observed == 0
+                && report.isExactlyInvertible)
         #expect(report.predictedError == 0 && report.measuredError?.largestError == 0 && report.measuredError?.count == 8_000, "there is no filter, and nothing to lose")
         let bare = try await Decimate(by: 1).inversionReport()
         #expect(bare.conditions.isEmpty && bare.isExactlyInvertible)

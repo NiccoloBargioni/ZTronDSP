@@ -943,7 +943,7 @@ the suites feed by hand to place a switch or an update at a known block.
 | Runs on | Control context, when a plan that holds the design is compiled; the background executor, when a design is asked for by itself |
 | Supplies | The protocol's members. A filter family supplies one: its analog low-pass prototype with its edge at 1 rad/s. `orderStrategy` and `fitted(maximumLoss:minimumAttenuation:)` have defaults |
 | Latency and settling | A strategy has none of its own. The stock stage that takes it states them: for an IIR filter no latency, and a settling time from its poles |
-| Threading contract | An immutable value, `Hashable` and `Sendable`, usable on any thread. Designing allocates and belongs to the control context or the background executor, never to the analysis thread |
+| Threading contract | An immutable value, `Hashable` and `Sendable`, usable on any thread. Designing allocates and belongs to the control context or the background executor, never to the analysis thread. A strategy whose work runs per frame makes, on the control context, the object that does it — `MedianStrategy.makeFilter`, `TempogramMethod.makeTransform`, `MaskStrategy.makeMask` — and that object belongs to the analysis thread, bound by RT-2 |
 
 `CriticallyDampedFamily` puts every pole of its prototype on one real point. The frequency
 transformation, the bilinear transform with its pre-warping and the pairing into sections are the
@@ -1163,7 +1163,7 @@ extension PreEmphasis: InvertibleStage {
 ```swift
         let report = try await PreEmphasis().inversionReport(for: noise, sampleRate: 48_000)
         #expect(report.stage == "PreEmphasis" && report.inverse == "DeEmphasis" && report.isExactlyInvertible)
-        try #require(report.conditions.count == 1)
+        try #require(report.conditions.count == 3) // its own, then the two of every round trip (INV-5)
         let condition = report.conditions[0]
         #expect(condition.name == "a stable inverse" && condition.holds && condition.isNecessary && condition.observed == 0.97)
         expectClose(condition.margin, 0.03, .absolute(1.0e-12))

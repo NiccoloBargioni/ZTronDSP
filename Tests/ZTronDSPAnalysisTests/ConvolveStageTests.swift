@@ -43,6 +43,30 @@ struct ConvolveStageTests {
         expectClose(try Pipeline { Convolve(kernel: h) }.process(input, format: mono48), try DSP.convolve(noise, h), .relativeToMaximum(1e-5))
     }
 
+    /// D5 (B-8's resolution; Verifier A's `e04ConvolveStage`): the stage on a full-scale sine against
+    /// 512 taps of `greatestFiniteMagnitude / 1 024`, every exact output at most half the largest
+    /// float, by each strategy that binds the partitioned kernel and at blocks of 512, 64 and 441,
+    /// equals `DSP.convolve` of the same inputs within 10⁻⁵ of its largest value, where it gave
+    /// 4 096 values of 4 096 that are not numbers.
+    @Test(arguments: [ConvolutionStrategy.fft, .partitioned, .automatic])
+    func aFullScaleStreamEqualsTheOneShotConvolution(strategy: ConvolutionStrategy) throws {
+        let sine = TestSignal.sine(frequency: 1_000, sampleRate: 48_000, count: 4_096)
+        let taps = [Float](repeating: Float.greatestFiniteMagnitude / 1_024, count: 512)
+        let full = try DSP.convolve(sine, taps, strategy: .direct)
+        let input = sine + [Float](repeating: 0, count: taps.count - 1)
+        let peak = full.reduce(0.0) { Swift.max($0, abs(Double($1))) }
+        var worst = 0.0, notFinite = 0
+        for blockSize in [512, 64, 441] {
+            let output = try Pipeline { Convolve(kernel: taps, strategy: strategy) }.process(input, format: mono48, blockSize: blockSize)
+            let wild = output.filter { !$0.isFinite }.count
+            #expect(output.count == full.count && wild == 0, "\(strategy), blocks of \(blockSize): \(wild) values not finite")
+            expectClose(output, full, .relativeToMaximum(1e-5), "\(strategy), blocks of \(blockSize)")
+            for (a, b) in zip(output, full) { worst = Swift.max(worst, abs(Double(a) - Double(b)) / peak) }
+            notFinite += wild
+        }
+        print("measured D5 (B-8): Convolve, \(strategy), a full-scale sine against 512 taps of gFM/1 024, blocks of 512, 64 and 441: \(notFinite) of \(3 * full.count) values not finite; within \(worst) of the largest value of DSP.convolve (.direct) (tolerance 1e-5)")
+    }
+
     @Test func aFeatureRateSequenceIsConvolvedValueByValue() throws {
         let track: [ScalarFrame] = try Pipeline { Level(.rms, window: 0.004, hop: 0.001) }.process(noise, format: mono48)
         let smoothed: [ScalarFrame] = try Pipeline { Level(.rms, window: 0.004, hop: 0.001); Convolve(kernel: [0.25, 0.5, 0.25]) }.process(noise, format: mono48)
@@ -128,12 +152,63 @@ struct ConvolveStageTests {
         #expect(Convolve(kernel: h).stageDescriptions.first?.rule == .sequence, "a sequence stage: any sampled sequence, kept (O-1)")
     }
 
+    /// D12 (GB-2, STG-1): the kernel a plan makes of the stage declares no latency and a settling time of `K − 1`
+    /// samples, for the plan's own FIR, direct and partitioned, and for the kernels made by name; and what it declares
+    /// is what it does: one sample changed reaches `K − 1` samples further and no further.
+    @Test func theStageAddsNoLatencyAndSettlesInItsLengthLessOne() throws {
+        for (taps, strategy) in [(31, ConvolutionStrategy.automatic), (300, .automatic), (31, .partitioned), (300, .direct)] {
+            var h = kernel(taps)
+            h[taps - 1] = 0.25
+            let pipeline = Pipeline { Convolve(kernel: h, strategy: strategy) }
+            let kernels = IRStep.kernels(of: try lowered(pipeline).steps)
+            #expect(kernels.count == 1, "\(taps) taps, \(strategy): one kernel")
+            let step = try #require(kernels.first)
+            var made = try KernelFactory.make(step, crossovers: .shipped)
+            defer { ztd_kernel_destroy(&made) }
+            #expect(made.latency_frames == 0 && made.settling_frames == UInt32(taps - 1),
+                    "\(taps) taps, \(strategy): latency \(made.latency_frames), settling \(made.settling_frames)")
+            var changed = noise
+            changed[1_999] += 1
+            let before = try pipeline.process(noise, format: mono48), after = try pipeline.process(changed, format: mono48)
+            expectClose(Array(after[(1_999 + taps)...]), Array(before[(1_999 + taps)...]), .relativeToMaximum(1e-5),
+                        "\(taps) taps, \(strategy): settled \(taps - 1) samples after the change")
+            expectClose(after[1_998 + taps] - before[1_998 + taps], 0.25, .absolute(1e-5), "\(taps) taps, \(strategy): the last tap")
+        }
+    }
+
     @Test func aKernelThatIsNoneIsRefused() {
         func refusal(_ stage: Convolve) -> String? { errorMessage { _ = try Pipeline { stage }.process(noise, format: mono48) } }
         #expect(refusal(Convolve(kernel: []))?.contains("Invalid parameter kernel: a convolution needs a kernel of at least one tap") == true)
         #expect(refusal(Convolve(kernel: [1, .nan]))?.contains("every tap of a kernel is a finite number") == true)
         #expect(refusal(Convolve(kernel: [.infinity], strategy: .partitioned))?.contains("Invalid parameter kernel") == true)
         #expect(refusal(Convolve(kernel: [0.5])) == nil, "a gain of one half is a kernel")
+    }
+
+    /// D2.1 (A-7; Verifier A's `t13ConvolveDirectAtHugeRate`): at 10¹² Hz the 10 ms of the direct
+    /// kernel's fade are more frames than it counts. The forced direct kernel is refused as the
+    /// plan's own is, naming the rate and the stage, where it used to end the process; the
+    /// partitioned kernel, which has no fade, attaches by every strategy that picks it.
+    @Test func aRateNoKernelCanCountIsRefusedOnEveryPath() throws {
+        let huge = SignalFormat(sampleRate: 1e12)
+        let taps = kernel(300)
+        do {
+            _ = try Pipeline { Convolve(kernel: taps, strategy: .direct) }.process(noise, format: huge)
+            Issue.record("300 taps forced to the direct kernel attach at 10¹² Hz")
+        } catch {
+            guard case .invalidParameter(let stage, let parameter, let reason) = error else { throw error }
+            #expect(stage.stageName == "Convolve" && parameter == "sampleRate" && reason.contains("10 ms"), "\(error)")
+        }
+        // The plan's own direct kernel, which three taps are bound to, refuses the rate as before.
+        let short = errorMessage { _ = try Pipeline { Convolve(kernel: [0.25, 0.5, 0.25]) }.process(noise, format: huge) }
+        #expect(short?.contains("Invalid parameter sampleRate") == true, "\(short ?? "attached")")
+        // The partitioned kernel has no fade: it attaches, and convolves.
+        let full = try DSP.convolve(noise, taps, strategy: .direct)
+        let input = noise + [Float](repeating: 0, count: taps.count - 1)
+        for strategy in [ConvolutionStrategy.fft, .partitioned, .automatic] {
+            let output = try Pipeline { Convolve(kernel: taps, strategy: strategy) }.process(input, format: huge)
+            #expect(output.count == full.count, "\(strategy)")
+            expectClose(output, full, .relativeToMaximum(1e-5), "\(strategy) at 10¹² Hz")
+        }
     }
 
     @Test func switchedOffTheSignalPassesAndABoundSwitchMakesNoClick() async throws {

@@ -26,7 +26,8 @@ import ZTronDSPCore
 ///   filter after it means hertz of the curve.
 /// - The first `lag` frames after a start have nothing to be compared with: they read 0 with
 ///   confidence 0. Every other value has confidence 1. A value's time is its frame's time; no
-///   latency is added.
+///   latency is added. It settles in `lag` frames: from then on it compares only frames that
+///   arrived since a start (STG-1).
 /// - The maximum filter is centred, `maxSize / 2` bands below a band to `(maxSize − 1) / 2`
 ///   above it (rounded down), with the edges reflected.
 ///
@@ -37,7 +38,9 @@ public struct OnsetStrength: ContextDependentStep {
     public let lag: Int
     /// Bands of the maximum filter along frequency; 1 for none.
     public let maxSize: Int
-    /// What the values of the spectrum are raised to, in decibels.
+    /// What the values of the spectrum are raised to, in decibels: representable in single
+    /// precision: 0, or between `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude`
+    /// in magnitude.
     public let floor: Double
     /// The step's switch: off, it suspends the rest of its branch (ACT-3).
     public let activation: StageActivation
@@ -72,8 +75,8 @@ public struct OnsetStrength: ContextDependentStep {
     }
 
     /// Checks the values against the spectra at the step's position (a lag from 1 to 4 096, a
-    /// filter of 1 band up to all of them, a finite floor) and emits the node. Control context;
-    /// may allocate.
+    /// filter of 1 band up to all of them, a floor single precision holds) and emits the node.
+    /// Control context; may allocate.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
         let environment = context.environment
         guard let bands = environment.frequencyAxis?.rowCount, bands >= 1, let featureRate = environment.featureRate, featureRate > 0 else {
@@ -84,7 +87,7 @@ public struct OnsetStrength: ContextDependentStep {
         guard maxSize >= 1, maxSize <= bands else {
             throw context.invalid("maxSize", "a maximum over \(maxSize) bands does not fit a spectrum of \(bands): it spans between 1 band, which is no filter, and all of them")
         }
-        let floor = Float(try StageValidation.finite(floor, named: "floor", in: context))
+        let floor = try StageValidation.singlePrecision(floor, named: "floor", in: context)
         let maxSize = maxSize
         context.emit(.analysis(AnalysisStep(
             name: "OnsetStrength", key: Key(bands: bands, lag: lag, maxSize: maxSize, floor: floor), output: .scalar,

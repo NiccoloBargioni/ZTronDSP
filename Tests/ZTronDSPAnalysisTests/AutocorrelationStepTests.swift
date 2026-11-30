@@ -80,6 +80,83 @@ struct AutocorrelationStepTests {
         #expect(under.allSatisfy { $0.allSatisfy { $0 == 0 } } && over.allSatisfy { $0[0] == 1 })
     }
 
+    // MARK: Frames above the ceiling of the transform (D6, CR-040 item 1)
+
+    /// The lags `0 ..< count` of `frame` by their definition, in double precision.
+    private func exactLags(_ frame: [Float], count: Int) -> [Double] {
+        let x = frame.map(Double.init)
+        var lags = [Double](repeating: 0, count: count)
+        x.withUnsafeBufferPointer { values in
+            for lag in 0 ..< min(count, values.count) {
+                var sum = 0.0
+                var index = 0
+                while index + lag < values.count {
+                    sum += values[index] * values[index + lag]
+                    index += 1
+                }
+                lags[lag] = sum
+            }
+        }
+        return lags
+    }
+
+    /// B-6: the step on noise times 2⁶³ and on a constant of 10¹⁹ (window 8, hop 8: the exact `.biased` lag 0 is 10³⁸)
+    /// gives finite lags: those of a double-precision reference, ±greatestFiniteMagnitude where it lies beyond the
+    /// range, within 10⁻⁶ of the value at lag 0 normalised as each lag is (the floor of the transform under lag 0,
+    /// §7.5 row 11); a coefficient is 1 at lag 0.
+    @Test(arguments: [CorrelationNormalization.none, .biased, .unbiased, .coefficient])
+    func largeFramesGiveTheirLagsByEveryNormalisation(normalization: CorrelationNormalization) throws {
+        let largest = Double(Float.greatestFiniteMagnitude)
+        let cases: [(name: String, signal: [Float], window: Int, hop: Int)] = [
+            ("noise × 2⁶³", noise.map { $0 * 0x1p63 }, 2_048, 512), ("a constant of 10¹⁹", [Float](repeating: 1e19, count: 32), 8, 8),
+        ]
+        for (name, signal, window, hop) in cases {
+            let frames: [[Float]] = try Pipeline { Autocorrelation(window: window, hop: hop, normalization: normalization) }.process(signal, format: mono48)
+            #expect(frames.count == (signal.count - window) / hop + 1 && frames.allSatisfy { $0.count == window }, "\(name): \(frames.count) frames")
+            var worst = 0.0, notFinite = 0
+            for (index, frame) in frames.enumerated() where frame.count == window {
+                let exact = exactLags(Array(signal[index * hop ..< index * hop + window]), count: window)
+                let energy = exact[0]
+                for lag in 0 ..< window {
+                    let divisor: Double
+                    switch normalization {
+                    case .none: divisor = 1
+                    case .biased: divisor = Double(window)
+                    case .unbiased: divisor = Double(window - lag)
+                    case .coefficient: divisor = energy
+                    }
+                    let wanted = Swift.min(Swift.max(exact[lag] / divisor, -largest), largest)
+                    if !frame[lag].isFinite { notFinite += 1 }
+                    worst = Swift.max(worst, abs(Double(frame[lag]) - wanted) / (energy / divisor))
+                }
+                if normalization == .coefficient { #expect(frame[0] == 1, "\(name), frame \(index): \(frame[0]) at lag 0") }
+            }
+            #expect(notFinite == 0 && worst <= 1e-6, "\(name), \(normalization): \(notFinite) values not finite; off by \(worst) of the value at lag 0, normalised as the lag is")
+            print("measured D6 (B-6): Autocorrelation of \(name), \(normalization): \(frames.count) frames, \(notFinite) values not finite, off the saturated reference by \(worst) of the value at lag 0, normalised as the lag is")
+        }
+        if normalization == .coefficient {
+            // The floor is held against a frame's own value at lag 0 (about 1.5 · 10⁴⁰ here), not against the lags of
+            // the scaled frame the transform computes (about 2.7 · 10³).
+            let loud = noise.map { $0 * 0x1p63 }
+            let floored: [[Float]] = try Pipeline { Autocorrelation(window: 2_048, hop: 512, normalization: .coefficient, floor: 1e30) }.process(loud, format: mono48)
+            let unfloored: [[Float]] = try Pipeline { Autocorrelation(window: 2_048, hop: 512, normalization: .coefficient) }.process(loud, format: mono48)
+            #expect(floored.count == 8 && floored == unfloored, "a floor of 10³⁰ lies far under every frame's value at lag 0")
+        }
+    }
+
+    /// The coefficients do not depend on the scale of the frame: those of noise times 2ʲ are those of the noise, bit
+    /// for bit. A property at j = 10, below the ceiling of the transform (16 at 4 096 points); above it the frame is
+    /// transformed scaled.
+    @Test(arguments: [10, 20, 63, 100])
+    func theCoefficientsAreTheSameForEveryPowerOfTwo(j: Int) throws {
+        let step = Pipeline { Autocorrelation(window: 2_048, hop: 512, normalization: .coefficient) }
+        let power = Float(sign: .plus, exponent: j, significand: 1)
+        let plain: [[Float]] = try step.process(noise, format: mono48)
+        let scaled: [[Float]] = try step.process(noise.map { $0 * power }, format: mono48)
+        let unequal = zip(scaled, plain).filter { pair in pair.0.map { $0.bitPattern } != pair.1.map { $0.bitPattern } }.count
+        #expect(plain.count == 8 && scaled.count == 8 && unequal == 0, "noise × 2^\(j): \(unequal) frames of coefficients differ from those of the noise")
+    }
+
     // MARK: Any sampled sequence
 
     @Test func aFeatureRateSequenceIsFramedValueByValue() throws {
@@ -197,6 +274,14 @@ struct AutocorrelationStepTests {
         #expect(refusal(Autocorrelation(window: 1, hop: 1)) == nil)
     }
 
+    /// D1: a floor single precision holds as 0 or as +∞ is refused when the pipeline is attached.
+    @Test func aFloorBeyondSinglePrecisionIsRefused() {
+        for floor in [1e-40, 3.5e38] {
+            let message = errorMessage { let _: [[Float]] = try Pipeline { Autocorrelation(window: 64, hop: 16, normalization: .coefficient, floor: floor) }.process(noise, format: mono48) }
+            #expect(message?.contains("Invalid parameter floor") == true && message?.contains("single precision") == true, "\(floor): \(message ?? "attached")")
+        }
+    }
+
     // MARK: Cold start, latency, settling (ACT-10, STG-1)
 
     @Test func aColdStartFramesTheSequenceAgainFromNothing() throws {
@@ -221,5 +306,14 @@ struct AutocorrelationStepTests {
             Tap { Level(.rms, window: 0.004, hop: 0.001); Autocorrelation(window: 64, hop: 4, normalization: .biased); Emit(to: track) }
         })
         #expect(lags.frames > 990 && unbiased.frames > 5_000 && track.frames > 2_600, "\(lags.frames), \(unbiased.frames) and \(track.frames) frames")
+        // Above the ceiling of the transform (D6): the same taps on the noise times 2¹⁰⁰.
+        let loudLags = CountingSink<Lags>(), loudUnbiased = CountingSink<Lags>(), loudTrack = CountingSink<Lags>()
+        try expectNoAllocationsRunning(Pipeline {
+            Gain(.linear(0x1p100), ramp: 0)
+            Tap { Autocorrelation(window: 2_048, hop: 512, maxLag: 1_024, normalization: .coefficient); Emit(to: loudLags) }
+            Tap { Autocorrelation(window: 300, hop: 100, normalization: .unbiased); Emit(to: loudUnbiased) }
+            Tap { Level(.rms, window: 0.004, hop: 0.001); Autocorrelation(window: 64, hop: 4, normalization: .biased); Emit(to: loudTrack) }
+        })
+        #expect(loudLags.frames > 990 && loudUnbiased.frames > 5_000 && loudTrack.frames > 2_600, "\(loudLags.frames), \(loudUnbiased.frames) and \(loudTrack.frames) frames")
     }
 }

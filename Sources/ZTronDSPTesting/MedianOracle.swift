@@ -1,3 +1,5 @@
+import ZTronDSPCore
+
 /// The sort-based oracle of the median filters (WP-529): for every value, the values around
 /// it are laid out, sorted, and the middle one is taken. It is slow and obviously right, which
 /// is what the selection networks on CPU lanes and on the GPU are held against.
@@ -22,18 +24,22 @@ public enum MedianOracle {
     }
 
     /// The position in `0 ..< count` that `index` stands for on a line reflected at both
-    /// ends, the edge value repeated. 0 for a line without values.
+    /// ends, the edge value repeated. 0 for a line without values. Computed in unsigned
+    /// arithmetic, where twice `Int.max` fits, so that every `index` and `count` an `Int` holds
+    /// has an answer.
     public static func reflected(_ index: Int, count: Int) -> Int {
         guard count > 0 else { return 0 }
-        let period = 2 * count
-        let wrapped = ((index % period) + period) % period
-        return wrapped < count ? wrapped : period - 1 - wrapped
+        let period = UInt(count) * 2
+        let reduced = index.magnitude % period
+        let wrapped = index >= 0 || reduced == 0 ? reduced : period - reduced
+        return Int(wrapped < UInt(count) ? wrapped : period - 1 - wrapped)
     }
 
     /// The middle value of `values` once they are sorted; of an even number, the lower of the
-    /// two in the middle. NaN for no values at all.
+    /// two in the middle. 0 for no values at all: a window of a filter is never empty, and an
+    /// oracle that returns no number is a hazard for what it is compared with.
     public static func median(_ values: [Float]) -> Float {
-        guard !values.isEmpty else { return .nan }
+        guard !values.isEmpty else { return 0 }
         let sorted = values.sorted { $0.bitPattern != $1.bitPattern && $0.isTotallyOrdered(belowOrEqualTo: $1) }
         return sorted[(values.count - 1) / 2]
     }
@@ -44,12 +50,14 @@ public enum MedianOracle {
     /// - Parameters:
     ///   - values: `rowCount` values per frame, frame after frame.
     ///   - rowCount: values per frame: the bins.
-    ///   - kernel: how many values a median is taken over: odd, at least 1.
+    ///   - kernel: how many values a median is taken over: odd, from 1 to
+    ///     `MedianNetwork.maximumCount`, as the package's lanes take it.
     ///   - axis: `.time` across frames, `.frequency` across bins.
     /// - Returns: as many values, in the same order; nothing for values that do not fill whole
-    ///   frames, a row count below 1, or a kernel that is even or below 1.
+    ///   frames, a row count below 1, or a kernel that is even or outside 1 …
+    ///   `MedianNetwork.maximumCount`.
     public static func filter(_ values: [Float], rowCount: Int, kernel: Int, along axis: Axis) -> [Float] {
-        guard rowCount >= 1, values.count % rowCount == 0, kernel >= 1, kernel % 2 == 1 else { return [] }
+        guard rowCount >= 1, values.count % rowCount == 0, kernel >= 1, kernel % 2 == 1, kernel <= MedianNetwork.maximumCount else { return [] }
         let frameCount = values.count / rowCount
         let reach = kernel / 2
         var result = values
@@ -77,10 +85,11 @@ public enum MedianOracle {
     /// `filter(_:rowCount:kernel:along:)` along time: the centred median, known half a kernel
     /// late.
     ///
-    /// - Returns: as many frames; nothing for frames of different lengths or a kernel that is
-    ///   even or below 1.
+    /// - Returns: as many frames; nothing for frames of different lengths or a kernel the
+    ///   package's lanes do not take: they take one that is odd, from 1 to
+    ///   `MedianNetwork.maximumCount`.
     public static func running(_ frames: [[Float]], kernel: Int) -> [[Float]] {
-        guard kernel >= 1, kernel % 2 == 1, let rowCount = frames.first?.count, frames.allSatisfy({ $0.count == rowCount }) else { return [] }
+        guard kernel >= 1, kernel % 2 == 1, kernel <= MedianNetwork.maximumCount, let rowCount = frames.first?.count, frames.allSatisfy({ $0.count == rowCount }) else { return [] }
         var result = frames
         var window = [Float](repeating: 0, count: kernel)
         for newest in frames.indices {

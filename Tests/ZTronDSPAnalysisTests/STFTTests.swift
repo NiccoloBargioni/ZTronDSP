@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 @testable import ZTronDSPAnalysis
 @testable import ZTronDSPCore
+import ZTronDSPDesign
 import ZTronDSPTesting
 
 /// The `STFT` step (WP-504): complex frames, window normalisations, zero-padding, the two
@@ -276,6 +277,43 @@ struct STFTTests {
         #expect(STFT(frame: 256, hop: 64, isActive: off.binding).activation.isBound && STFT(frame: 256, hop: 64).activation == .active)
     }
 
+    // MARK: Frames above the band (D6, CR-040 item 1)
+
+    /// A frame above the band is transformed as its copy times 2^−e, and its bins are scaled back: exact, so the bins
+    /// of noise times 2ʲ are the bins of the noise times 2ʲ, bit for bit, at the top of the range as below the band.
+    /// A property at j = 50, where the transform of the frame as it is stays finite too.
+    @Test(arguments: [50, 80, 100])
+    func theBinsFollowAPowerOfTwoOfTheSignalExactly(j: Int) throws {
+        let noise = TestSignal.whiteNoise(count: 8_192, seed: 0xD6_0001)
+        let power = Float(sign: .plus, exponent: j, significand: 1)
+        let plain = try complexFrames(of: Pipeline { STFT(frame: 1_024, hop: 256) }, on: noise)
+        let scaled = try complexFrames(of: Pipeline { STFT(frame: 1_024, hop: 256) }, on: noise.map { $0 * power })
+        #expect(plain.frameCount == 29 && scaled.frameCount == 29)
+        var notFinite = 0, unequal = 0
+        for frame in 0 ..< min(plain.frameCount, scaled.frameCount) {
+            let got = scaled.reals[frame] + scaled.imaginaries[frame], wanted = plain.reals[frame] + plain.imaginaries[frame]
+            for (a, b) in zip(got, wanted) {
+                if !a.isFinite { notFinite += 1 }
+                if a.bitPattern != (b * power).bitPattern { unequal += 1 }
+            }
+        }
+        #expect(notFinite == 0 && unequal == 0, "noise × 2^\(j): \(notFinite) bins not finite, \(unequal) not those of the noise times 2^\(j)")
+    }
+
+    /// The top of the range: a bin beyond single precision is ±greatestFiniteMagnitude, not ±∞ (CR-040 item 1).
+    @Test func aFullScaleSignalGivesFiniteBins() throws {
+        let stft = Pipeline { STFT(frame: 1_024, hop: 256) }
+        let dc = try complexFrames(of: stft, on: [Float](repeating: .greatestFiniteMagnitude, count: 4_096))
+        let noise = try complexFrames(of: stft, on: TestSignal.whiteNoise(count: 4_096, seed: 0xD6_0002).map { $0 * .greatestFiniteMagnitude })
+        #expect(dc.frameCount == 13 && noise.frameCount == 13)
+        for (name, frames) in [("a DC", dc), ("noise", noise)] {
+            var notFinite = 0
+            for values in frames.reals + frames.imaginaries { notFinite += values.filter { !$0.isFinite }.count }
+            #expect(notFinite == 0, "\(name) of greatestFiniteMagnitude: \(notFinite) bins not finite")
+        }
+        #expect(dc.reals.allSatisfy { $0.first == Float.greatestFiniteMagnitude }, "the DC bin of a DC of greatestFiniteMagnitude: \(dc.reals.map { $0.first ?? 0 })")
+    }
+
     // MARK: The real-time audit (RT-7)
 
     @Test func theNodeRunsWithoutAllocating() throws {
@@ -288,6 +326,14 @@ struct STFTTests {
         try expectNoAllocationsRunning(Pipeline { STFT(frame: 480, hop: 160, channels: .mixdown); Emit(to: mixed) },
                                        format: SignalFormat(sampleRate: 48_000, channelCount: 3), blockSize: 441)
         #expect(mixed.frames > 2_700)
+        // Above the band (D6): the same taps on the noise times 2¹⁰⁰.
+        let loud = CountingSink<ComplexSpectrum>(), loudCentered = CountingSink<ComplexSpectrum>()
+        try expectNoAllocationsRunning(Pipeline {
+            Gain(.linear(0x1p100), ramp: 0)
+            Tap { STFT(frame: 2_048, hop: 512); Emit(to: loud) }
+            Tap { STFT(frame: 1_024, hop: 256, window: .kaiser(beta: 8), paddedTo: 4_096, normalization: .power, alignment: .centered); Emit(to: loudCentered) }
+        })
+        #expect(loud.frames > 990 && loudCentered.frames > 1_990)
     }
 }
 

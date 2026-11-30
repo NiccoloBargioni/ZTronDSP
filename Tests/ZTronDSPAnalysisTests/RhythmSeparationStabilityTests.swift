@@ -278,6 +278,71 @@ struct RhythmSeparationStabilityTests {
         print("measured stability row 15: largest autocorrelation coefficient \(worstBound); a pedestal of 1 000 times the curve's largest value moves a row by at most \(worstPedestal) (of 1 for a coefficient, of the bound of a row for a magnitude)")
     }
 
+    // MARK: The frame nodes at the top of the range (D6, CR-040 item 1)
+
+    /// NUMS-2 for the band of the frame nodes: each stress fixture but `denormal` and `decaying-tail` (whose run at
+    /// ×1 loses digits to the subnormal range) times 2⁶⁰ through STFT → InverseSTFT, STFT → Magnitude and both
+    /// tempograms, and times 2⁵⁰ through Autocorrelation by each normalisation, gives the fixture's own output times
+    /// the factor (2¹⁰⁰ for the lags of `.none`, `.biased` and `.unbiased`, 1 for coefficients), within 10⁻⁶ of the
+    /// largest; every fixture times greatestFiniteMagnitude gives finite values only. It fails without the scaled
+    /// branches of STFTNode, InverseSTFTNode, WienerKhinchin and FourierTempogramTransform, each.
+    @Test func theFrameNodesHoldTheStressSignalsAtTheTopOfTheRange() throws {
+        let rate = 93.75        // 48 kHz in hops of 512, as row 15
+        let largest = Double(Float.greatestFiniteMagnitude)
+        let roundTrip = Pipeline { STFT(frame: 1_024, hop: 256); InverseSTFT() }
+        let magnitudes = Pipeline { STFT(frame: 1_024, hop: 256); Magnitude() }
+        let tempograms: [(name: String, step: Tempogram, factor: Double)] = [("autocorrelation", Tempogram(.autocorrelation), 1), ("Fourier", Tempogram(.fourier), 0x1p60)]
+        func samples(_ signal: [Float]) throws -> [Float] { try roundTrip.process(signal, format: mono48) }
+        func spectra(_ signal: [Float]) throws -> [Float] { let frames: [[Float]] = try magnitudes.process(signal, format: mono48); return frames.flatMap { $0 } }
+        func columns(_ curve: [Float], _ step: Tempogram) throws -> [Float] {
+            let frames: [[Float]] = try Pipeline { SamplesAsNovelty(); step }.process(Array(curve.prefix(1_024)), format: SignalFormat(sampleRate: rate), blockSize: 64)
+            return frames.flatMap { $0 }
+        }
+        func lags(_ signal: [Float], _ normalization: CorrelationNormalization) throws -> [Float] {
+            let frames: [[Float]] = try Pipeline { Autocorrelation(window: 1_024, hop: 512, normalization: normalization) }.process(signal, format: mono48)
+            return frames.flatMap { $0 }
+        }
+        var worst = 0.0, compared = 0
+        /// The output of the scaled fixture against its own output times `factor`, saturated: within 10⁻⁶ of the
+        /// largest of the latter.
+        func expectScaled(_ got: [Float], _ plain: [Float], by factor: Double, _ label: String) {
+            let wanted = plain.map { Swift.min(Swift.max(Double($0) * factor, -largest), largest) }
+            let notFinite = got.filter { !$0.isFinite }.count
+            #expect(!got.isEmpty && got.count == wanted.count && notFinite == 0, "\(label): \(notFinite) of \(got.count) values not finite")
+            expectClose(got, wanted, .relativeToMaximum(1e-6), label)
+            let top = wanted.map { abs($0) }.max() ?? 0
+            if top > 0, got.count == wanted.count { worst = Swift.max(worst, zip(got, wanted).map { abs(Double($0) - $1) }.max().map { $0 / top } ?? 0) }
+        }
+        for fixture in StressFixture.signals(count: 4_096) where !["denormal", "decaying-tail"].contains(fixture.name) {
+            let up60 = fixture.samples.map { $0 * 0x1p60 }, up50 = fixture.samples.map { $0 * 0x1p50 }
+            try expectScaled(samples(up60), samples(fixture.samples), by: 0x1p60, "\(fixture.name) × 2⁶⁰, STFT → InverseSTFT")
+            try expectScaled(spectra(up60), spectra(fixture.samples), by: 0x1p60, "\(fixture.name) × 2⁶⁰, STFT → Magnitude")
+            for (name, step, factor) in tempograms {
+                try expectScaled(columns(up60, step), columns(fixture.samples, step), by: factor, "\(fixture.name) × 2⁶⁰, the \(name) tempogram")
+            }
+            for normalization in CorrelationNormalization.allCases {
+                try expectScaled(lags(up50, normalization), lags(fixture.samples, normalization), by: normalization == .coefficient ? 1 : 0x1p100,
+                                 "\(fixture.name) × 2⁵⁰, Autocorrelation \(normalization)")
+            }
+            compared += 1
+        }
+        #expect(compared == 7)
+        var outputs = 0, notFiniteValues = 0
+        for fixture in StressFixture.signals(count: 4_096) {
+            let top = fixture.samples.map { $0 * .greatestFiniteMagnitude }
+            var results: [(String, [Float])] = [("STFT → InverseSTFT", try samples(top)), ("STFT → Magnitude", try spectra(top))]
+            for (name, step, _) in tempograms { results.append(("the \(name) tempogram", try columns(top, step))) }
+            for normalization in CorrelationNormalization.allCases { results.append(("Autocorrelation \(normalization)", try lags(top, normalization))) }
+            for (name, values) in results {
+                let notFinite = values.filter { !$0.isFinite }.count
+                #expect(!values.isEmpty && notFinite == 0, "\(fixture.name) × greatestFiniteMagnitude, \(name): \(notFinite) of \(values.count) values not finite")
+                outputs += 1
+                notFiniteValues += notFinite
+            }
+        }
+        print("measured D6 (NUMS-2): \(compared) stress fixtures × 2⁶⁰ (× 2⁵⁰ for Autocorrelation): off their own outputs times the factor by at most \(worst) of the largest; \(outputs) outputs of the fixtures × greatestFiniteMagnitude, \(notFiniteValues) values not finite")
+    }
+
     // MARK: Row 16, the median on CPU lanes (WP-529)
 
     @Test func theMedianLanesOfEveryStressSignalAreTheSortedMiddle() throws {

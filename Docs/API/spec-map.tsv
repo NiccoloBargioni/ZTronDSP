@@ -223,6 +223,7 @@ ZTronDSPAnalysis	Lifter	O-10	named in the text of §5.8.1
 ZTronDSPAnalysis	LinearValueKind	CR-019 item 15	an addition to the public surface that the change request names
 ZTronDSPAnalysis	MFCC	§5.2	named in the text of §5.2
 ZTronDSPAnalysis	Magnitude	O-3	named in the text of §5.8.1
+ZTronDSPAnalysis	MaskFunction	CR-040 item 4	an addition to the public surface that the change request names
 ZTronDSPAnalysis	MaskStrategy	§5.3	named in the text of §5.3
 ZTronDSPAnalysis	MaximumChromaNormalization	§5.3	the type of a stock `ChromaNormalization` value
 ZTronDSPAnalysis	MeasuredSpectrum	CR-019 item 15	an addition to the public surface that the change request names
@@ -262,8 +263,8 @@ ZTronDSPAnalysis	extension DSP.correlationFloor	CR-023 item 16	an addition to th
 ZTronDSPAnalysis	extension DSP.harmonicPercussive(_:binCount:select:timeKernel:frequencyKernel:mask:harmonicMargin:percussiveMargin:floor:median:crossovers:)	CR-023 item 16	an addition to the public surface that the change request names
 ZTronDSPAnalysis	extension DSP.harmonicPercussiveMasks(of:binCount:timeKernel:frequencyKernel:mask:harmonicMargin:percussiveMargin:floor:median:crossovers:)	CR-023 item 16	an addition to the public surface that the change request names
 ZTronDSPAnalysis	extension DSP.inverseRealDFT(real:imaginary:)	CR-019 item 15	an addition to the public surface that the change request names
-ZTronDSPAnalysis	extension DSP.inversionReport(ofSubsampling:by:phase:sampleRate:)	§6.13	the inversion report of the row `Subsample` of §6.13 (INV-2)
-ZTronDSPAnalysis	extension DSP.inversionReport(ofUpsampling:by:sampleRate:)	§6.13	the inversion report of the row `Upsample` of §6.13 (INV-2)
+ZTronDSPAnalysis	extension DSP.inversionReport(ofSubsampling:by:phase:sampleRate:)	CR-040 item 9	the report of `Subsample(by:phase:)` on a signal, the function form §12's row of WP-537 names
+ZTronDSPAnalysis	extension DSP.inversionReport(ofUpsampling:by:sampleRate:)	CR-040 item 9	the report of `Upsample(by:)` on a signal, the function form §12's row of WP-537 names
 ZTronDSPAnalysis	extension DSP.realDFT(_:)	CR-019 item 15	an addition to the public surface that the change request names
 ZTronDSPAnalysis	extension Decimate.inverse	INV-1	`Decimate` as an `InvertibleStage`: it names its inverse, `Interpolate`
 ZTronDSPAnalysis	extension Decimate.inversionConditions(in:)	INV-1	`Decimate` as an `InvertibleStage`: its conditions (its row of §6.13)
@@ -302,6 +303,12 @@ ZTronDSPAnalysis	extension Pipeline.tempogram(_:window:taper:range:alignment:isA
 ZTronDSPAnalysis	extension Pipeline.waveform(resolution:channels:isActive:)	STG-1	the fluent modifier of a stage (STG-1)
 ZTronDSPAnalysis	extension PipelineBuilder.buildPartialBlock(accumulated:next:)	ORD-1	the builder overloads of the context-dependent families: one per family (ORD-1)
 ZTronDSPAnalysis	extension PipelineBuilder.buildPartialBlock(first:)	ORD-1	the builder overloads of the context-dependent families: one per family (ORD-1)
+ZTronDSPAnalysis	extension Subsample.inverse	INV-1	`Subsample` as an `InvertibleStage`: it names its inverse, `Interpolate`
+ZTronDSPAnalysis	extension Subsample.inversionConditions(in:)	INV-1	`Subsample` as an `InvertibleStage`: its conditions (its row of §6.13)
+ZTronDSPAnalysis	extension Subsample.inversionRoundTrip(in:)	INV-1	`Subsample` as an `InvertibleStage`: the round trip through its inverse (INV-2)
+ZTronDSPAnalysis	extension Upsample.inverse	INV-1	`Upsample` as an `InvertibleStage`: it names its inverse, `Subsample`
+ZTronDSPAnalysis	extension Upsample.inversionConditions(in:)	INV-1	`Upsample` as an `InvertibleStage`: its conditions (its row of §6.13)
+ZTronDSPAnalysis	extension Upsample.inversionRoundTrip(in:)	INV-1	`Upsample` as an `InvertibleStage`: the round trip through its inverse (INV-2)
 ZTronDSPAnalysis	extension Window.analysis(frame:hop:tail:)	§6.4.2	written in the code of §6.4.2
 ZTronDSPCore	ActivatedSequenceStage	CR-015 item 11	an addition to the public surface that the change request names
 ZTronDSPCore	ActivatedStage	CR-015 item 11	an addition to the public surface that the change request names

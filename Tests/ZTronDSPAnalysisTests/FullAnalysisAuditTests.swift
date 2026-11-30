@@ -77,8 +77,10 @@ struct FullAnalysisAuditTests {
     /// tempogram. Recipes and taps, as an app declares them: the three branches that start from
     /// the spectrum are written with the framing of the `Spectrogram` recipe, so the plan
     /// transforms each frame once for all of them (F5). `probe` stands where an app would have
-    /// nothing.
-    static func fullAnalysis(into outputs: FullAnalysisOutputs, probe: AuditProbe) -> Pipeline<Samples, Samples> {
+    /// nothing; `component` is the part the separation keeps, so that an update can change it.
+    static func fullAnalysis(
+        into outputs: FullAnalysisOutputs, probe: AuditProbe, component: HarmonicPercussiveComponent = .harmonic
+    ) -> Pipeline<Samples, Samples> {
         Pipeline {
             Emit(to: FeatureCallback<Samples> { probe.take($0) })
             Spectrogram(frame: 2_048, hop: 512, to: outputs.spectrogram)
@@ -94,7 +96,7 @@ struct FullAnalysisAuditTests {
                 Tempogram(.autocorrelation)
                 Emit(to: outputs.tempogram)
             }
-            HPSS(select: .harmonic, timeKernel: 17, frequencyKernel: 17)
+            HPSS(select: component, timeKernel: 17, frequencyKernel: 17)
         }
     }
 

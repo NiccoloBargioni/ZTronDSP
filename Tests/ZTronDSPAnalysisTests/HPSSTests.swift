@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 @testable import ZTronDSPAnalysis
 @testable import ZTronDSPCore
+import ZTronDSPDesign
 import ZTronDSPTesting
 
 /// HPSS resynthesis and the `HPSS(select:)` recipe, with its bound bypass (WP-532).
@@ -132,6 +133,30 @@ struct HPSSTests {
         }
     }
 
+    /// D12 (GB-7, STG-1): beyond its latency the recipe settles in the sum of its three steps' settling times, as the
+    /// nodes a plan makes declare them; and what it declares is what it does: two signals that agree from sample
+    /// 4 096 on give the same component from that sample plus the latency and the settling time on.
+    @Test(arguments: [FrameAlignment.causal, .centered])
+    func theRecipeSettlesInItsFramesAndItsTimeKernel(alignment: FrameAlignment) throws {
+        let pipeline = Pipeline { HPSS(select: .harmonic, frame: 1_024, hop: 256, timeKernel: 17, frequencyKernel: 17, alignment: alignment) }
+        let steps = try lowered(pipeline).steps
+        let settling = try madeNodes(steps).map { $0.settlingFrames }
+        #expect(nodeNames(steps) == ["STFT", "HarmonicPercussive", "InverseSTFT"], "\(nodeNames(steps))")
+        #expect(settling == (alignment == .causal ? [512, 16, 4] : [1_024, 8, 4]), "\(alignment): \(settling)")
+        let samples = settling.count == 3 ? settling[0] + 256 * (settling[1] + settling[2]) : 0
+        #expect(samples == (alignment == .causal ? 5_632 : 4_096), "\(alignment): \(samples) samples")
+        let first = TestSignal.whiteNoise(count: 16_384, seed: 532, amplitude: 0.5)
+        let second = TestSignal.whiteNoise(count: 4_096, seed: 533, amplitude: 0.5) + Array(first[4_096...])
+        let one = try pipeline.process(first, format: mono48), other = try pipeline.process(second, format: mono48)
+        let latency = alignment == .causal ? 768 : 768 + 8 * 256
+        let settled = 4_096 + latency + (alignment == .causal ? 5_632 : 4_096)
+        expectClose(Array(other[settled...]), Array(one[settled...]), .relativeToMaximum(1e-6), "\(alignment): settled from sample \(settled)")
+        let peak = one.map { abs($0) }.max() ?? 0
+        let early = (4_096 + latency ..< 4_096 + latency + 1_024).map { abs(one[$0] - other[$0]) }.max() ?? 0
+        #expect(early > 0.01 * peak, "\(alignment): before it settles the start still tells: \(early) against a peak of \(peak)")
+        print("measured D12: HPSS 1 024 / 256, kernels 17, \(alignment): settling \(settling) → \(samples) samples beyond a latency of \(latency); the largest difference before, \(early / peak) of the peak")
+    }
+
     // MARK: Switching (ACT-3, ACT-4, ACT-7, ACT-8)
 
     @Test func aConstantSwitchCompilesTheRecipeAway() throws {
@@ -226,6 +251,66 @@ struct HPSSTests {
         #expect(refusal(HPSS(select: .harmonic, timeKernel: 30, isActive: false))?.contains("Invalid parameter timeKernel") == true)
     }
 
+    /// D2.3 (A-24, A-NB22, BL-14; Verifier A's `t20HPSSExtremes`, Verifier B's `t532Frame`): a
+    /// frame longer than a transform takes is refused when the pipeline is attached, naming the
+    /// frame, before a framer, a window or a plan of its length is made; a frame of `Int.max` names
+    /// no nearest length that is not one.
+    @Test func aFrameLongerThanATransformIsRefusedWhenAttached() {
+        let samples = TestSignal.whiteNoise(count: 2_048, seed: 532)
+        func failure(_ attach: () throws(DSPError) -> Void) -> DSPError? {
+            do {
+                try attach()
+                return nil
+            } catch {
+                return error
+            }
+        }
+        let refusals: [(String, DSPError?)] = [
+            ("HPSS of 2⁴⁰", failure { () throws(DSPError) in
+                _ = try Pipeline { HPSS(select: .harmonic, frame: 1 << 40, hop: 16, timeKernel: 3, frequencyKernel: 3) }.process(samples, format: mono48)
+            }),
+            ("HPSS of Int.max", failure { () throws(DSPError) in
+                _ = try Pipeline { HPSS(select: .harmonic, frame: Int.max, hop: 1) }.process(samples, format: mono48)
+            }),
+            ("STFT of Int.max", failure { () throws(DSPError) in
+                try Pipeline { TestGain(1); Tap { STFT(frame: Int.max, hop: 512) } }.run(on: samples, format: mono48)
+            }),
+        ]
+        for (label, error) in refusals {
+            guard case .invalidParameter(let stage, let parameter, let reason)? = error else {
+                Issue.record("\(label) is refused with invalidParameter, not \(error.map { "\($0)" } ?? "attached")")
+                continue
+            }
+            #expect(parameter == "frame" && stage.stageName == "STFT" && reason.contains("at most 16 777 216"), "\(label): \(parameter): \(reason) (at \(stage))")
+            #expect(!reason.contains("nearest"), "\(label) names no nearest length: \(reason)")
+        }
+    }
+
+    // MARK: A signal above the band (D6, CR-040 item 1)
+
+    /// A-25: the recipe on noise times 10³⁰ gives its output on the noise times 10³⁰: finite, and within 10⁻⁶ of its
+    /// peak (from one frame in for causal framing, A-13); on a DC of greatestFiniteMagnitude, finite.
+    @Test(arguments: [FrameAlignment.causal, .centered])
+    func aLargeSignalComesBackAsItsScaledCopy(alignment: FrameAlignment) throws {
+        let noise = TestSignal.whiteNoise(count: 4_096, seed: 0xD6_0006)
+        let recipe = Pipeline { HPSS(select: .harmonic, frame: 256, hop: 64, timeKernel: 17, frequencyKernel: 17, alignment: alignment) }
+        let plain: [Float] = try recipe.process(noise, format: mono48)
+        let large: [Float] = try recipe.process(noise.map { $0 * 1e30 }, format: mono48)
+        let notFinite = large.filter { !$0.isFinite }.count
+        #expect(large.count == plain.count && notFinite == 0, "\(alignment): \(notFinite) of \(large.count) samples not finite")
+        let start = alignment == .centered ? 0 : (plain.firstIndex { $0 != 0 } ?? 0) + 256
+        let peak = Double(plain.map { abs($0) }.max() ?? 0)
+        expectClose(large[start...].map { Double($0) }, plain[start...].map { Double($0) * 1e30 }, .absolute(1e-6 * peak * 1e30), "\(alignment)")
+        let full: [Float] = try recipe.process([Float](repeating: .greatestFiniteMagnitude, count: 4_096), format: mono48)
+        let fullNotFinite = full.filter { !$0.isFinite }.count
+        #expect(!full.isEmpty && fullNotFinite == 0, "\(alignment), a DC of greatestFiniteMagnitude: \(fullNotFinite) of \(full.count) samples not finite")
+        var distance = 0.0
+        for index in start ..< Swift.min(large.count, plain.count) {
+            distance = Swift.max(distance, abs(Double(large[index]) - Double(plain[index]) * 1e30))
+        }
+        print("measured D6 (A-25): HPSS 256/64, kernels 17 and 17, \(alignment), noise × 10³⁰: \(notFinite) of \(large.count) samples not finite; from sample \(start) on within \(distance / (peak * 1e30)) of the peak times the scale (tolerance 1e-6); a DC of greatestFiniteMagnitude: \(fullNotFinite) of \(full.count) samples not finite")
+    }
+
     // MARK: Cold start (ACT-10) and the real-time audit (RT-7)
 
     @Test func aColdStartIsOne() throws {
@@ -238,6 +323,8 @@ struct HPSSTests {
 
     @Test func theRecipeRunsWithoutAllocating() async throws {
         try expectNoAllocationsRunning(Pipeline { HPSS(select: .harmonic) })
+        // Above the band (D6): the same recipe on the noise times 2¹⁰⁰.
+        try expectNoAllocationsRunning(Pipeline { Gain(.linear(0x1p100), ramp: 0); HPSS(select: .harmonic) })
         try expectNoAllocationsRunning(Pipeline { HPSS(select: .residual, timeKernel: 17, frequencyKernel: 17, mask: .hard, harmonicMargin: 2, percussiveMargin: 2, alignment: .centered) })
         // With a bound switch, in every state of the switch: active, fading, bypassed, pre-rolling.
         let rig = SessionRig()

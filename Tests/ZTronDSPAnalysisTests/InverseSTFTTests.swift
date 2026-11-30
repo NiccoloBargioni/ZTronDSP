@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import ZTronDSPAnalysis
 @testable import ZTronDSPCore
+import ZTronDSPDesign
 import ZTronDSPTesting
 
 /// The `InverseSTFT` step (WP-505): overlap-add with window-sum-of-squares normalisation, its
@@ -196,6 +197,41 @@ struct InverseSTFTTests {
         #expect(output.isEmpty && after.frameCount == 0 && before.frameCount > 100)
     }
 
+    // MARK: Spectra above the band (D6, CR-040 item 1)
+
+    /// A-25: STFT(256/64) and its inverse of noise times 10²⁰, 10³⁰ and 2¹⁰⁰ give the round trip of the noise times
+    /// the scale: every sample finite, and within 10⁻⁶ of the peak from one frame in (before it one frame covers a
+    /// sample, and the overlap-add divides that frame's round-off by the window, A-13). Times 2¹⁰⁰, bit for bit.
+    @Test(arguments: [1e20, 1e30, 0x1p100] as [Double])
+    func aRoundTripOfALargeSignalIsTheScaledRoundTrip(scale: Double) throws {
+        let noise = TestSignal.whiteNoise(count: 4_096, seed: 0xD6_0003)
+        let factor = Float(scale)
+        let pipeline = Pipeline { STFT(frame: 256, hop: 64); InverseSTFT() }
+        let plain: [Float] = try pipeline.process(noise, format: mono48)
+        let large: [Float] = try pipeline.process(noise.map { $0 * factor }, format: mono48)
+        let notFinite = large.filter { !$0.isFinite }.count
+        #expect(large.count == plain.count && large.count > 3_000 && notFinite == 0, "noise × \(scale): \(notFinite) of \(large.count) samples not finite")
+        let first = InverseSTFT.delay(frame: 256, hop: 64, alignment: .causal).total + 256
+        let tail = Array(large[first...]), scaled = plain[first...].map { $0 * factor }
+        expectClose(tail, scaled, .relativeToMaximum(1e-6), "noise × \(scale), from sample \(first) on")
+        let peak = scaled.reduce(0.0) { Swift.max($0, abs(Double($1))) }
+        let distance = zip(tail, scaled).reduce(0.0) { Swift.max($0, abs(Double($1.0) - Double($1.1))) } / peak
+        print("measured D6 (A-25): STFT(256/64) and InverseSTFT of noise × \(scale): \(notFinite) of \(large.count) samples not finite; from sample \(first) on within \(distance) of the peak of the round trip times the scale (tolerance 1e-6)")
+        if scale == 0x1p100 {
+            let unequal = zip(large, plain).filter { $0.bitPattern != ($1 * factor).bitPattern }.count
+            #expect(unequal == 0, "a power of two: \(unequal) samples are not those of the round trip times 2¹⁰⁰")
+        }
+    }
+
+    /// A-25: a DC of greatestFiniteMagnitude saturates its spectrum (CR-040 item 1); the inverse of that spectrum is
+    /// finite, not the signal (the documentation of InverseSTFT says so).
+    @Test func aSpectrumBeyondTheRangeGivesFiniteSamples() throws {
+        let output: [Float] = try Pipeline { STFT(frame: 256, hop: 64); InverseSTFT() }
+            .process([Float](repeating: .greatestFiniteMagnitude, count: 4_096), format: mono48)
+        let notFinite = output.filter { !$0.isFinite }.count
+        #expect(output.count > 3_000 && notFinite == 0, "\(notFinite) of \(output.count) samples not finite")
+    }
+
     // MARK: The real-time audit (RT-7)
 
     @Test func theNodeRunsWithoutAllocating() throws {
@@ -207,5 +243,15 @@ struct InverseSTFTTests {
             Emit(to: samples)
         })
         #expect(samples.frames > 990 && centered.frames > 1_990)
+        // Above the band (D6): the same pipeline on the noise times 2¹⁰⁰.
+        let loud = CountingSink<Samples>(), loudCentered = CountingSink<Samples>()
+        try expectNoAllocationsRunning(Pipeline {
+            Gain(.linear(0x1p100), ramp: 0)
+            Tap { STFT(frame: 1_024, hop: 256, alignment: .centered); InverseSTFT(alignment: .centered); Emit(to: loudCentered) }
+            STFT(frame: 2_048, hop: 512, paddedTo: 4_096, normalization: .amplitude)
+            InverseSTFT(normalization: .amplitude)
+            Emit(to: loud)
+        })
+        #expect(loud.frames > 990 && loudCentered.frames > 1_990)
     }
 }

@@ -88,7 +88,8 @@ final class AutocorrelationNode: AnalysisNode {
 
     /// The lags of one frame, normalised.
     private func correlate(_ frame: UnsafePointer<Float>, into lags: UnsafeMutablePointer<Float>) {
-        transform.autocorrelate(frame, into: lags)
+        // The lags of the frame times 2^−shift: scaled back below, but for the coefficients, which do not depend on it.
+        let shift = transform.autocorrelate(frame, into: lags)
         let count = vDSP_Length(lagCount)
         switch normalization {
         case .none:
@@ -101,8 +102,9 @@ final class AutocorrelationNode: AnalysisNode {
         case .coefficient:
             let energy = lags[0]
             // A frame without energy has no coefficient: zeros, and nothing is divided by a
-            // value at lag 0 that is zero, below the floor, or not a number (NUM-1).
-            if energy > floor, energy.isFinite {
+            // value at lag 0 that is zero, below the floor, or not a number (NUM-1). The floor
+            // is held against the frame's own value at lag 0.
+            if Double(sign: .plus, exponent: 2 * shift, significand: Double(energy)) > Double(floor), energy.isFinite {
                 var scale = 1 / energy
                 vDSP_vsmul(lags, 1, &scale, lags, 1, count)
                 // The value at lag 0 over itself: exactly 1, not the round-off of a reciprocal.
@@ -110,6 +112,9 @@ final class AutocorrelationNode: AnalysisNode {
             } else {
                 memset(lags, 0, lagCount * MemoryLayout<Float>.stride)
             }
+        }
+        if shift != 0, normalization != .coefficient {
+            FloatScaling.scale(lags, byPowerOfTwo: 2 * shift, into: lags, count: lagCount)
         }
     }
 

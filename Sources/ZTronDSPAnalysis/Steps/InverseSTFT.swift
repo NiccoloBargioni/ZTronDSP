@@ -32,6 +32,8 @@ import ZTronDSPCore
 ///   framing, from one frame in. Before that, the round-off is divided by the window (for
 ///   causal Hann 4 096/1 024, 42 dB over the 26 624 samples a test signal gives back, against
 ///   138 dB from one frame in). §6.13 gives the report.
+/// - A spectrum whose bins lie beyond single precision saturates (CR-040 item 1), and its
+///   resynthesis is finite, not the signal.
 ///
 /// Switched off, it suspends the rest of its branch (ACT-3). An immutable value, usable on any
 /// thread. Its backend is kept boxed (`AnyStrategy`): creating one, and reading `backend`, allocate

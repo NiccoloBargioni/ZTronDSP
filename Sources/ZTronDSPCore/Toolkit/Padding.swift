@@ -17,6 +17,11 @@ extension DSP {
         return twos >= 4 && (odd == 3 || odd == 5 || odd == 15)
     }
 
+    /// The longest transform the package computes: 2²⁴ points (§6.4.1). Its buffers then hold at most 2²⁸ values in all,
+    /// the most one plan is asked to hold (CR-024 item 8); a longer frame is refused when the stage is attached.
+    /// A constant, usable on any thread; it does not allocate.
+    public static let longestTransformLength = 1 << 24
+
     /// The smallest fast length at or above `length`; 2 for anything smaller. Above 15 · 2⁵⁹,
     /// the largest fast length an `Int` holds, there is none, and it returns `Int.max`, which
     /// is not one. Usable on any thread, the analysis thread included; it does not allocate.

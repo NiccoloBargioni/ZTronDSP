@@ -1,8 +1,10 @@
+import Accelerate
 import Foundation
 import SwiftUI
 import Testing
 @testable import ZTronDSPAnalysis
 @testable import ZTronDSPCore
+import ZTronDSPDesign
 import ZTronDSPTesting
 
 /// `Magnitude`, `Power`, `Decibels`, `InverseDecibels` and the `Spectrogram` recipe (WP-534).
@@ -165,6 +167,87 @@ struct ValueStepTests {
         #expect(throws: DSPError.self) { let _: [[Float]] = try Pipeline { stft; Magnitude(); Decibels(); InverseDecibels(.magnitude, reference: -1) }.process(signal, format: mono48) }
     }
 
+    /// D1 (A-35, A-NB21; Verifier A's `e19DecibelsReportParametersAndANonFiniteValue`): a
+    /// reference or a floor single precision does not hold, and a floor that stands for a linear
+    /// value beyond it, are refused when the pipeline is attached, naming the parameter.
+    @Test func decibelParametersBeyondSinglePrecisionAreRefused() throws {
+        func refusal(_ step: Decibels, power: Bool = false) -> String? {
+            errorMessage {
+                let _: [[Float]] = try power
+                    ? Pipeline { stft; Power(); step }.process(signal, format: mono48) : Pipeline { stft; Magnitude(); step }.process(signal, format: mono48)
+            }
+        }
+        for reference in [5e-324, 1e-50, 3.5e38] {
+            for power in [false, true] {
+                let message = refusal(Decibels(reference: reference), power: power)
+                #expect(message?.contains("Invalid parameter reference") == true && message?.contains("single precision") == true && message?.contains("Decibels") == true,
+                        "reference \(reference): \(message ?? "attached")")
+            }
+        }
+        for floor in [1e39, Double.greatestFiniteMagnitude] {
+            let message = refusal(Decibels(floor: floor))
+            #expect(message?.contains("Invalid parameter floor") == true && message?.contains("single precision") == true, "floor \(floor): \(message ?? "attached")")
+        }
+        // 400 dB after powers stand for 10⁴⁰ times the reference; after magnitudes for 10²⁰.
+        let loud = refusal(Decibels(floor: 400), power: true)
+        #expect(loud?.contains("Invalid parameter floor") == true && loud?.contains("more than single precision holds") == true, "\(loud ?? "attached")")
+        #expect(refusal(Decibels(floor: 400)) == nil)
+        // A floor whose linear value underflows clamps nothing a Float holds: accepted.
+        #expect(refusal(Decibels(floor: -1e30)) == nil && refusal(Decibels(floor: -1e30), power: true) == nil)
+        let inverse = errorMessage { let _: [[Float]] = try Pipeline { stft; Magnitude(); Decibels(); InverseDecibels(.magnitude, reference: 3.5e38) }.process(signal, format: mono48) }
+        #expect(inverse?.contains("Invalid parameter reference") == true && inverse?.contains("single precision") == true && inverse?.contains("InverseDecibels") == true,
+                "\(inverse ?? "attached")")
+    }
+
+    // MARK: Bins past the squares of single precision (D6, CR-040 item 1)
+
+    /// vDSP_zvabs squares the parts of a bin in single precision, which overflows from about 1.3 · 10¹⁹ on: each value
+    /// that is not finite it gives there (NaN on the simulator) is formed again in double precision, the nearest Float
+    /// or greatestFiniteMagnitude beyond the range; every other bin keeps the value vDSP_zvabs gives it.
+    @Test func theMagnitudeOfABinPastTheSquaresIsItsMagnitude() {
+        let real: [Float] = [3, 1.8e19, 3e38, .greatestFiniteMagnitude, 0, 1]
+        let imaginary: [Float] = [4, 1.8e19, 3e38, 0, -.greatestFiniteMagnitude, 1]
+        var magnitudes = [Float](repeating: -1, count: 6)
+        real.withUnsafeBufferPointer { re in
+            imaginary.withUnsafeBufferPointer { im in
+                magnitudes.withUnsafeMutableBufferPointer { FloatScaling.magnitudes(re.baseAddress!, im.baseAddress!, into: $0.baseAddress!, count: 6) }
+            }
+        }
+        // The bins vDSP_zvabs holds keep its values: on the simulator it gives 5.0000005 for (3, 4) (measured, D6).
+        var smallReal: [Float] = [3, 1], smallImaginary: [Float] = [4, 1], roots: [Float] = [0, 0]
+        smallReal.withUnsafeMutableBufferPointer { re in
+            smallImaginary.withUnsafeMutableBufferPointer { im in
+                var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
+                vDSP_zvabs(&split, 1, &roots, 1, 2)
+            }
+        }
+        #expect(magnitudes[0] == roots[0], "5 as vDSP_zvabs gives it: \(magnitudes[0]) against \(roots[0])")
+        expectClose(magnitudes[0], 5, .relative(2e-7))
+        expectClose(magnitudes[1], 2.5455844e19, .relative(1e-6))
+        #expect(magnitudes[2] == .greatestFiniteMagnitude && magnitudes[3] == .greatestFiniteMagnitude && magnitudes[4] == .greatestFiniteMagnitude,
+                "true 4.2 · 10³⁸, 3.4 · 10³⁸ and 3.4 · 10³⁸: \(magnitudes)")
+        #expect(magnitudes[5] == roots[1], "√2 as vDSP_zvabs gives it: \(magnitudes[5]) against \(roots[1])")
+    }
+
+    /// A-25: STFT(256/64) then Magnitude of noise times 10³⁰ gives the magnitudes of the noise times 10³⁰, within 10⁻⁶
+    /// of each frame's largest; then Power: finite, not negative, at most greatestFiniteMagnitude (a power beyond the
+    /// range is its largest value, CR-040 item 1).
+    @Test func aLargeSpectrumHasFiniteMagnitudesAndPowers() throws {
+        let noise = TestSignal.whiteNoise(count: 4_096, seed: 0xD6_0004)
+        let large = noise.map { $0 * 1e30 }
+        let plain: [[Float]] = try Pipeline { STFT(frame: 256, hop: 64); Magnitude() }.process(noise, format: mono48)
+        let magnitudes: [[Float]] = try Pipeline { STFT(frame: 256, hop: 64); Magnitude() }.process(large, format: mono48)
+        #expect(plain.count == 61 && magnitudes.count == 61)
+        for (index, (got, wanted)) in zip(magnitudes, plain).enumerated() {
+            #expect(got.allSatisfy { $0.isFinite }, "frame \(index)")
+            expectClose(got, wanted.map { $0 * 1e30 }, .relativeToMaximum(1e-6), "frame \(index)")
+        }
+        let powers: [[Float]] = try Pipeline { STFT(frame: 256, hop: 64); Power() }.process(large, format: mono48)
+        var outside = 0
+        for frame in powers { outside += frame.filter { !($0.isFinite && $0 >= 0 && $0 <= .greatestFiniteMagnitude) }.count }
+        #expect(powers.count == 61 && outside == 0, "\(outside) powers not finite, negative or beyond the range")
+    }
+
     // MARK: The recipe (§5.2)
 
     @Test func theSpectrogramRecipeIsItsExpansion() throws {
@@ -205,6 +288,18 @@ struct ValueStepTests {
             Spectrogram(frame: 2_048, hop: 512, to: feed)
         })
         #expect(a.frames > 1_990 && b.frames == a.frames && c.frames == a.frames && feed.columnCount == 128)
+        // Above the band (D6): the same pipeline on the noise times 2¹⁰⁰, whose magnitudes are formed again in
+        // double precision and whose powers lie beyond the range.
+        let loudA = CountingSink<Spectrum<LinearFrequency, DecibelValues>>(), loudB = CountingSink<Spectrum<LinearFrequency, MagnitudeValues>>()
+        let loudC = CountingSink<Spectrum<LinearFrequency, PowerValues>>()
+        let loudFeed = HeatmapFeed(history: 128)
+        try expectNoAllocationsRunning(Pipeline {
+            Gain(.linear(0x1p100), ramp: 0)
+            Tap { STFT(frame: 1_024, hop: 256); Magnitude(); Decibels(reference: 2, floor: -100); Emit(to: loudA); InverseDecibels(.magnitude, reference: 2); Emit(to: loudB) }
+            Tap { STFT(frame: 1_024, hop: 256); Power(); Emit(to: loudC); Decibels(); InverseDecibels(.power); Emit(to: CountingSink<Spectrum<LinearFrequency, PowerValues>>()) }
+            Spectrogram(frame: 2_048, hop: 512, to: loudFeed)
+        })
+        #expect(loudA.frames > 1_990 && loudB.frames == loudA.frames && loudC.frames == loudA.frames && loudFeed.columnCount == 128)
     }
 }
 

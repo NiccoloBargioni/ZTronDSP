@@ -20,16 +20,19 @@ extension DSP {
     ///
     /// - Parameters:
     ///   - magnitudes: `binCount` values per frame, frame after frame, as a `FeedSnapshot`
-    ///     holds them; not negative.
-    ///   - binCount: values per frame: the bins of the spectrogram.
+    ///     holds them; not negative, and finite: a value that is not is refused, by index.
+    ///   - binCount: values per frame: the bins of the spectrogram, from 1 to 2²⁴, as a lane of
+    ///     the median holds them.
     ///   - timeKernel: frames the median along time is taken over: odd.
     ///   - frequencyKernel: bins the median along frequency is taken over: odd.
     ///   - mask: how the medians become masks, as for ``HarmonicPercussive``.
     ///   - harmonicMargin: how much the harmonic median has to exceed the percussive one by: at
-    ///     least 1.
+    ///     least 1, and representable in single precision: at most `Float.greatestFiniteMagnitude`.
     ///   - percussiveMargin: how much the percussive median has to exceed the harmonic one by:
-    ///     at least 1.
-    ///   - floor: the least median that counts as a value.
+    ///     at least 1, and representable in single precision: at most `Float.greatestFiniteMagnitude`.
+    ///   - floor: the least median that counts as a value: not negative, and representable in
+    ///     single precision: 0, or between `Float.leastNormalMagnitude` and
+    ///     `Float.greatestFiniteMagnitude`.
     ///   - median: `.automatic`, the default, follows `crossovers`: the CPU lanes below
     ///     `medianGPU`, counted as kernel × bins × frames, the GPU from there on, and the CPU
     ///     wherever there is no Metal device (GPU-1, GPU-4). `.selectionNetwork` is the CPU
@@ -37,9 +40,11 @@ extension DSP {
     ///     The result is the same value for value (GPU-3).
     ///   - crossovers: the measured crossovers `.automatic` follows (§7.4).
     /// - Returns: the two masks, each as long as `magnitudes` and in its order.
-    /// - Throws: `DSPError.invalidParameter` for magnitudes that do not fill whole frames, a
-    ///   kernel that is not odd, a margin below 1 or a mask that is none;
-    ///   `DSPError.backendUnavailable` for `.metal` without a device; `DSPError.cancelled`.
+    /// - Throws: `DSPError.invalidParameter`, in this order, for a bin count outside 1 … 2²⁴,
+    ///   magnitudes that do not fill whole frames, a kernel that is not odd, a margin below 1, a
+    ///   margin or a floor that single precision does not hold, a mask that is none, or a
+    ///   magnitude that is negative or not finite (named by its index); `DSPError.backendUnavailable`
+    ///   for `.metal` without a device; `DSPError.cancelled`.
     public static func harmonicPercussiveMasks(
         of magnitudes: [Float], binCount: Int, timeKernel: Int = 31, frequencyKernel: Int = 31, mask: some MaskStrategy = .soft(power: 2),
         harmonicMargin: Double = 1, percussiveMargin: Double = 1, floor: Double = 1e-10, median: some MedianStrategy = .automatic,
@@ -59,7 +64,8 @@ extension DSP {
     ///
     /// The work runs on the background executor (BG-1) and allocates, and the call may be made from
     /// any context. The medians, the masks and the errors are those of
-    /// ``harmonicPercussiveMasks(of:binCount:timeKernel:frequencyKernel:mask:harmonicMargin:percussiveMargin:floor:median:crossovers:)``.
+    /// ``harmonicPercussiveMasks(of:binCount:timeKernel:frequencyKernel:mask:harmonicMargin:percussiveMargin:floor:median:crossovers:)``:
+    /// the magnitudes are not negative, and finite: a value that is not is refused, by index.
     ///
     /// - Returns: as many values as `magnitudes`, in the same order.
     public static func harmonicPercussive(
@@ -94,18 +100,25 @@ struct OfflineSeparation {
         _ magnitudes: [Float], binCount: Int, timeKernel: Int, frequencyKernel: Int, mask: any MaskStrategy, harmonicMargin: Double,
         percussiveMargin: Double, floor: Double, median: any MedianStrategy, crossovers: CrossoverTable, checkpoint: BackgroundWork.Checkpoint?
     ) throws(DSPError) {
-        guard binCount >= 1, magnitudes.count % binCount == 0 else {
+        // The checks, in this order, so that every side refuses the same inputs with the same words (GPU-3, SEL-6).
+        guard binCount >= 1, binCount <= 1 << 24 else {
+            throw .invalidParameter(
+                stage: .none, parameter: "binCount",
+                reason: "a spectrum of the separation has between 1 and 16 777 216 bins (2²⁴), as a lane of the median holds, not \(binCount)")
+        }
+        guard magnitudes.count % binCount == 0 else {
             throw .invalidParameter(stage: .none, parameter: "magnitudes", reason: "\(magnitudes.count) values do not fill frames of \(binCount) bins")
         }
-        try HarmonicPercussive.check(
+        let narrowed = try HarmonicPercussive.check(
             timeKernel: timeKernel, frequencyKernel: frequencyKernel, harmonicMargin: harmonicMargin, percussiveMargin: percussiveMargin, floor: floor,
             mask: mask)
+        try FiniteValues.checkMagnitudes(magnitudes, named: "magnitudes")
         self.magnitudes = magnitudes
         self.binCount = binCount
         self.mask = mask
-        self.harmonicMargin = Float(harmonicMargin)
-        self.percussiveMargin = Float(percussiveMargin)
-        self.floor = Float(floor)
+        self.harmonicMargin = narrowed.harmonicMargin
+        self.percussiveMargin = narrowed.percussiveMargin
+        self.floor = narrowed.floor
         timeMedian = try median.filter(magnitudes, rowCount: binCount, kernel: timeKernel, along: .time, crossovers: crossovers, checkpoint: checkpoint)
         try checkpoint?.check()
         frequencyMedian = try median.filter(magnitudes, rowCount: binCount, kernel: frequencyKernel, along: .frequency, crossovers: crossovers, checkpoint: checkpoint)

@@ -414,6 +414,18 @@ conformance            ZTronDSPDesign.Decimate : Swift.Hashable
 conformance            ZTronDSPDesign.Decimate : Swift.Sendable
 conformance            ZTronDSPDesign.Decimate : Swift.SendableMetatype
 conformance            ZTronDSPDesign.Decimate : ZTronDSPCore.StageValue
+conformance            ZTronDSPDesign.Subsample : InvertibleStage
+conformance            ZTronDSPDesign.Subsample : Swift.Equatable
+conformance            ZTronDSPDesign.Subsample : Swift.Hashable
+conformance            ZTronDSPDesign.Subsample : Swift.Sendable
+conformance            ZTronDSPDesign.Subsample : Swift.SendableMetatype
+conformance            ZTronDSPDesign.Subsample : ZTronDSPCore.StageValue
+conformance            ZTronDSPDesign.Upsample : InvertibleStage
+conformance            ZTronDSPDesign.Upsample : Swift.Equatable
+conformance            ZTronDSPDesign.Upsample : Swift.Hashable
+conformance            ZTronDSPDesign.Upsample : Swift.Sendable
+conformance            ZTronDSPDesign.Upsample : Swift.SendableMetatype
+conformance            ZTronDSPDesign.Upsample : ZTronDSPCore.StageValue
 swift.associatedtype   InvertibleStage.Inverse : associatedtype Inverse : StageValue
 swift.class            Framer : final class Framer
 swift.enum             CepstrumKind : enum CepstrumKind
@@ -557,7 +569,7 @@ swift.method           Framer.advance() : func advance()
 swift.method           Framer.append(_:count:) : func append(_ samples: UnsafePointer<Float>, count: Int) -> Int
 swift.method           Framer.reset() : func reset()
 swift.method           FrequencyRange.hertz(sampleRate:) : func hertz(sampleRate: Double) throws(DSPError) -> ClosedRange<Double>
-swift.method           HardMask.mask(_:against:floor:into:count:) : func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int)
+swift.method           HardMask.makeMask(binCount:) : func makeMask(binCount: Int) throws(DSPError) -> any MaskFunction
 swift.method           HarmonicPercussive.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           InverseCepstralCoefficients.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           InverseCepstrum.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
@@ -577,7 +589,8 @@ swift.method           L2ChromaNormalization.norm(of:) : func norm(of chroma: Un
 swift.method           Level.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           Lifter.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           Magnitude.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
-swift.method           MaskStrategy.mask(_:against:floor:into:count:) : func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int)
+swift.method           MaskFunction.mask(_:against:margin:floor:into:count:) : func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, margin: Float, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int)
+swift.method           MaskStrategy.makeMask(binCount:) : func makeMask(binCount: Int) throws(DSPError) -> any MaskFunction
 swift.method           MaskStrategy.validate() : func validate() throws(DSPError)
 swift.method           MaximumChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
 swift.method           MedianFilter.process(_:into:) : func process(_ frame: UnsafePointer<Float>, into medians: UnsafeMutablePointer<Float>)
@@ -635,14 +648,18 @@ swift.method           STFT.lower(_:) : func lower(_ context: inout LoweringCont
 swift.method           ScalarTrack.matlabScript() : func matlabScript() async throws(DSPError) -> String
 swift.method           SelectionNetworkMedian.makeFilter(kernel:binCount:along:implementation:crossovers:) : func makeFilter(kernel: Int, binCount: Int, along axis: MedianAxis, implementation: Implementation, crossovers: CrossoverTable) throws(DSPError) -> any MedianFilter
 swift.method           SlaneyMelNormalization.gain(lowerEdge:center:upperEdge:) : func gain(lowerEdge: Double, center: Double, upperEdge: Double) -> Double
-swift.method           SoftMask.mask(_:against:floor:into:count:) : func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int)
+swift.method           SoftMask.makeMask(binCount:) : func makeMask(binCount: Int) throws(DSPError) -> any MaskFunction
 swift.method           SoftMask.validate() : func validate() throws(DSPError)
 swift.method           SpectralCentroid.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
+swift.method           Subsample.inversionConditions(in:) : func inversionConditions(in context: InversionContext) throws(DSPError) -> [InversionCondition]   [extends ZTronDSPDesign]
+swift.method           Subsample.inversionRoundTrip(in:) : func inversionRoundTrip(in context: InversionContext) throws(DSPError) -> InversionRoundTrip?   [extends ZTronDSPDesign]
 swift.method           Tempogram.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
 swift.method           TempogramMethod.makeTransform(window:featureRate:range:) : func makeTransform(window: Int, featureRate: Double, range: ClosedRange<Double>) throws(DSPError) -> any TempogramTransform
 swift.method           TempogramTransform.transform(_:into:) : func transform(_ segment: UnsafePointer<Float>, into column: UnsafeMutablePointer<Float>)
 swift.method           UnitPeakMelNormalization.gain(lowerEdge:center:upperEdge:) : func gain(lowerEdge: Double, center: Double, upperEdge: Double) -> Double
 swift.method           UnscaledChromaNormalization.norm(of:) : func norm(of chroma: UnsafeBufferPointer<Float>) -> Float
+swift.method           Upsample.inversionConditions(in:) : func inversionConditions(in context: InversionContext) throws(DSPError) -> [InversionCondition]   [extends ZTronDSPDesign]
+swift.method           Upsample.inversionRoundTrip(in:) : func inversionRoundTrip(in context: InversionContext) throws(DSPError) -> InversionRoundTrip?   [extends ZTronDSPDesign]
 swift.method           VDSPFFTBackend.makePlan(length:) : func makePlan(length: Int) throws(DSPError) -> any FFTPlan
 swift.method           VDSPFFTBackend.supports(length:) : func supports(length: Int) -> Bool
 swift.method           Waveform.lower(_:) : func lower(_ context: inout LoweringContext) throws(DSPError)
@@ -859,6 +876,7 @@ swift.property         SpectralCentroid.range : let range: FrequencyRange?
 swift.property         SpectralCentroid.stageDescription : var stageDescription: StageDescription { get }
 swift.property         Spectrogram.activation : let activation: StageActivation
 swift.property         Spectrogram.expansion : let expansion: Pipeline<Samples, Samples>
+swift.property         Subsample.inverse : var inverse: Interpolate { get }   [extends ZTronDSPDesign]
 swift.property         Tempogram.activation : let activation: StageActivation
 swift.property         Tempogram.alignment : let alignment: FrameAlignment
 swift.property         Tempogram.method : var method: any TempogramMethod { get }
@@ -866,6 +884,7 @@ swift.property         Tempogram.range : let range: ClosedRange<Double>
 swift.property         Tempogram.taper : let taper: Window
 swift.property         Tempogram.window : let window: Int
 swift.property         TempogramTransform.beatsPerMinute : var beatsPerMinute: [Double] { get }
+swift.property         Upsample.inverse : var inverse: Subsample { get }   [extends ZTronDSPDesign]
 swift.property         Waveform.activation : let activation: StageActivation
 swift.property         Waveform.channels : let channels: ChannelPolicy
 swift.property         Waveform.resolution : let resolution: TimeInterval
@@ -913,6 +932,7 @@ swift.protocol         ContextDependentStep : protocol ContextDependentStep : St
 swift.protocol         FFTBackend : protocol FFTBackend : Hashable, Sendable
 swift.protocol         FFTPlan : protocol FFTPlan : AnyObject
 swift.protocol         InvertibleStage : protocol InvertibleStage : StageValue
+swift.protocol         MaskFunction : protocol MaskFunction : AnyObject
 swift.protocol         MaskStrategy : protocol MaskStrategy : Hashable, Sendable
 swift.protocol         MedianFilter : protocol MedianFilter : AnyObject
 swift.protocol         MedianStrategy : protocol MedianStrategy : Hashable, Sendable

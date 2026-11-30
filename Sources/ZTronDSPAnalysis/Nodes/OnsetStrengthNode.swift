@@ -56,7 +56,9 @@ final class OnsetStrengthNode: AnalysisNode {
             vDSP_vthr(difference.baseAddress, 1, &zero, difference.baseAddress, 1, count)
             var mean: Float = 0
             vDSP_meanv(difference.baseAddress, 1, &mean, count)
-            output.emit(scalar: ScalarFrame(value: mean.isFinite ? mean : 0, confidence: mean.isFinite ? 1 : 0))
+            // A sum in single precision that is not finite: the mean again, in double precision (CR-040 item 1).
+            if !mean.isFinite { mean = OnsetStrengthNode.meanOfRises(raised.baseAddress, over: reference, count: bands) }
+            output.emit(scalar: ScalarFrame(value: mean, confidence: 1))
         } else {
             // Nothing to compare with yet: no value (§5.2).
             output.emit(scalar: ScalarFrame(value: 0, confidence: 0))
@@ -86,6 +88,24 @@ final class OnsetStrengthNode: AnalysisNode {
         slot &+= 1
         if slot == lag { slot = 0 }
         seen &+= 1
+    }
+
+    /// The mean over `count` bands of max(0, raised − reference), summed in double precision: the value of a frame
+    /// whose sum in single precision is not finite, as the nearest `Float` or `Float.greatestFiniteMagnitude` beyond the
+    /// range (CR-040 item 1). At most 2²⁴ rises below 2¹²⁹ each: the sum is finite.
+    #if ZTRONDSP_PERF_ANNOTATIONS
+    @_noAllocation @_noLocks
+    #endif
+    static func meanOfRises(_ raised: UnsafePointer<Float>, over reference: UnsafePointer<Float>, count: Int) -> Float {
+        var sum = 0.0
+        var band = 0
+        while band < count {
+            let rise = Double(raised[band]) - Double(reference[band])
+            if rise > 0 { sum += rise }
+            band &+= 1
+        }
+        let mean = sum / Double(count)
+        return mean < Double(Float.greatestFiniteMagnitude) ? Float(mean) : .greatestFiniteMagnitude
     }
 
     func reset() {

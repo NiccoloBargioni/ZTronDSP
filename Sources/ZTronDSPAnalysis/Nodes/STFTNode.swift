@@ -50,6 +50,10 @@ final class STFTNode: AnalysisNode {
     private let plan: any FFTPlan
     private let mixer: ChannelMixer
     private let taper: AlignedBuffer<Float>
+    /// The exponent of the window's largest magnitude: with the frame's own, the shift of a frame above the band.
+    private let taperExponent: Int
+    /// The bins of the transform of a frame.
+    private let bins: Int
     /// The windowed frame, followed by the zeros that pad it to the transform length.
     private let windowed: AlignedBuffer<Float>
     /// Samples taken since the last reset: the position of the next one.
@@ -65,6 +69,8 @@ final class STFTNode: AnalysisNode {
         self.mixer = mixer
         framer = try Framer(frameSize: frame, hopSize: hop, alignment: alignment)
         self.taper = try AlignedBuffer<Float>(copying: taper)
+        taperExponent = FloatScaling.exponent(ofLargestIn: taper) ?? 0
+        bins = plan.binCount
         windowed = try AlignedBuffer<Float>(count: max(plan.length, frame))
         // A centred frame is known half a frame after the sample it is centred on. Either way a
         // frame holds only what arrived since the reset once a whole frame has arrived.
@@ -84,8 +90,19 @@ final class STFTNode: AnalysisNode {
             while offset < count {
                 offset += framer.append(samples + offset, count: count - offset)
                 while let view = framer.frame {
-                    vDSP_vmul(view, 1, taper.baseAddress, 1, windowed.baseAddress, 1, vDSP_Length(frame))
-                    plan.forward(windowed.baseAddress, real: real, imaginary: imaginary)
+                    let shift = (FloatScaling.exponent(ofLargestIn: view, count: frame) ?? 0) + taperExponent
+                    if shift <= FloatScaling.band {
+                        vDSP_vmul(view, 1, taper.baseAddress, 1, windowed.baseAddress, 1, vDSP_Length(frame))
+                        plan.forward(windowed.baseAddress, real: real, imaginary: imaginary)
+                    } else {
+                        // Above the band the frame is transformed as its copy times 2^−shift, and the bins are
+                        // scaled back, saturating (NUM-1, CR-040 item 1).
+                        FloatScaling.scale(view, byPowerOfTwo: -shift, into: windowed.baseAddress, count: frame)
+                        vDSP_vmul(windowed.baseAddress, 1, taper.baseAddress, 1, windowed.baseAddress, 1, vDSP_Length(frame))
+                        plan.forward(windowed.baseAddress, real: real, imaginary: imaginary)
+                        FloatScaling.scale(real, byPowerOfTwo: shift, into: real, count: bins)
+                        FloatScaling.scale(imaginary, byPowerOfTwo: shift, into: imaginary, count: bins)
+                    }
                     // The frame's time is the time of the sample it is aligned to.
                     output.emit(time: input.time + Double(framer.framePosition - origin) / sampleRate)
                     framer.advance()

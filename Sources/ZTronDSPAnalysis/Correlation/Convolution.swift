@@ -33,6 +33,12 @@ extension DSP {
     /// allocates (§9.2); with a long input, call it off the main thread. For a stream, the
     /// stage is `Convolve`.
     ///
+    /// The operands are scaled by powers of two so that the largest magnitude of each lies
+    /// between 1 and 2, and the result is scaled back: this changes no value that single
+    /// precision holds, and keeps every method within its range. A value of an operand more
+    /// than 2¹²⁶ below the largest of its operand loses digits to that range; a result beyond
+    /// it is ±`Float.greatestFiniteMagnitude`.
+    ///
     /// - Parameters:
     ///   - x: the signal, `N` values.
     ///   - h: the kernel, `K` values.
@@ -42,7 +48,9 @@ extension DSP {
     ///     partitioned kernel of the streaming stage over the signal, which keeps every
     ///     transform as short as twice the kernel; `.automatic`, the default, takes the direct
     ///     method below the crossover of `crossovers` and the FFT method above it, and the
-    ///     partitioned one where a single transform would exceed 2²² points.
+    ///     partitioned one where a single transform would exceed 2²² points. A transform takes
+    ///     at most 2²⁴ points (`DSP.longestTransformLength`): `.fft` is refused where it would
+    ///     need a longer one.
     ///   - crossovers: the measured crossovers `.automatic` follows (§7.4).
     /// - Returns: the values `mode` names. The methods agree within the floor of a
     ///   single-precision transform: under 10⁻⁶ of the largest value the two inputs can give,
@@ -50,14 +58,19 @@ extension DSP {
     ///   largest value of the result, unless the values of `h` cancel, as those of a difference
     ///   do. A value far below it is known only to that floor unless the method is `.direct`,
     ///   which has every value to a few units in the last place of the sum of its own products
-    ///   (§7.5, row 10). A sample that is not a number spreads to every value it reaches.
-    /// - Throws: `DSPError.invalidParameter` for an empty input or a result of more than 2²⁸
-    ///   values; `DSPError.resourceAllocationFailed` when a transform cannot be set up.
+    ///   (§7.5, row 10). A value of `x` or `h` that is not finite is refused, whichever the
+    ///   method (NUM-1).
+    /// - Throws: `DSPError.invalidParameter` for an empty input, a value that is not finite (the
+    ///   input and the index are named), a result of more than 2²⁸ values, or `.fft` where its
+    ///   transform would take more than 2²⁴ points; `DSPError.resourceAllocationFailed` when a
+    ///   transform cannot be set up.
     public static func convolve(
         _ x: [Float], _ h: [Float], mode: ConvolutionMode = .full, strategy: ConvolutionStrategy = .automatic,
         crossovers: CrossoverTable = .shipped
     ) throws(DSPError) -> [Float] {
-        try OneShotConvolution.run(x, h, isCorrelation: false, mode: mode, strategy: strategy, crossovers: crossovers, names: ("x", "h"))
+        var result = try OneShotConvolution.run(x, h, isCorrelation: false, mode: mode, strategy: strategy, crossovers: crossovers, names: ("x", "h"))
+        OneShotCorrelation.scale(&result.values, by: 1, timesPowerOfTwo: result.exponent)
+        return result.values
     }
 }
 
@@ -91,26 +104,64 @@ enum OneShotConvolution {
         return DSP.nextFastLength(n + m - 1) <= longestTransform ? .fft : .partitioned
     }
 
+    /// A result of the operands scaled by powers of two: `values · 2^exponent` is the result of the operands as given.
+    struct Scaled {
+        var values: [Float]
+        let exponent: Int
+    }
+
+    /// The values `mode` keeps of the convolution or correlation of `x` and `y`, by the method `strategy` comes to,
+    /// computed on the operands scaled by powers of two so that the largest magnitude of each lies in [1, 2) (CR-040
+    /// item 1): no method then leaves the range of single precision, and the caller scales the result back once.
+    /// `longest` is the longest result computed in one piece: `longestResult`, lower only in a test, so that the
+    /// refusal is seen without inputs of a gibibyte (BL-7).
     static func run(
         _ x: [Float], _ y: [Float], isCorrelation: Bool, mode: ConvolutionMode, strategy: ConvolutionStrategy, crossovers: CrossoverTable,
-        names: (String, String)
-    ) throws(DSPError) -> [Float] {
+        names: (String, String), longest: Int = longestResult
+    ) throws(DSPError) -> Scaled {
         let what = isCorrelation ? "correlate" : "convolve"
         guard !x.isEmpty else { throw .invalidParameter(stage: .none, parameter: names.0, reason: "there is nothing to \(what): \(names.0) is empty") }
         guard !y.isEmpty else { throw .invalidParameter(stage: .none, parameter: names.1, reason: "there is nothing to \(what): \(names.1) is empty") }
         let n = x.count, m = y.count
-        guard n <= longestResult, m <= longestResult, n + m - 1 <= longestResult else {
-            throw .invalidParameter(stage: .none, parameter: names.0, reason: "a result of \(n) + \(m) − 1 values is longer than the \(longestResult) that are computed in one piece")
+        guard n <= longest, m <= longest, n + m - 1 <= longest else {
+            throw .invalidParameter(stage: .none, parameter: names.0, reason: "a result of \(n) + \(m) − 1 values is longer than the \(longest) that are computed in one piece")
         }
+        // NUM-1: no adapter stands between the caller's arrays and the methods, so every value is checked here, and no
+        // method sees one that is not finite (CR-040 item 6).
+        try FiniteValues.check(x, named: names.0, because: "a one-shot function takes finite values only (NUM-1)")
+        try FiniteValues.check(y, named: names.1, because: "a one-shot function takes finite values only (NUM-1)")
         let kept = span(mode, n, m)
-        switch method(strategy, n, m, crossovers: crossovers) {
+        let chosen = method(strategy, n, m, crossovers: crossovers)
+        if chosen == .fft { try admitTransform(of: n + m - 1) }
+        // An operand that is 0 everywhere makes a result that is 0 everywhere: nothing is computed.
+        guard let ex = FloatScaling.exponent(ofLargestIn: x), let ey = FloatScaling.exponent(ofLargestIn: y) else {
+            return Scaled(values: [Float](repeating: 0, count: kept.count), exponent: 0)
+        }
+        var first = x, second = y
+        OneShotCorrelation.scale(&first, by: 1, timesPowerOfTwo: -ex)
+        OneShotCorrelation.scale(&second, by: 1, timesPowerOfTwo: -ey)
+        let values: [Float]
+        switch chosen {
         case .direct, .automatic:
-            return direct(x, y, isCorrelation: isCorrelation, keeping: kept)
+            values = direct(first, second, isCorrelation: isCorrelation, keeping: kept)
         case .fft:
-            return Array(try transformed(x, y, isCorrelation: isCorrelation)[kept])
+            values = Array(try transformed(first, second, isCorrelation: isCorrelation)[kept])
         case .partitioned:
             // A correlation is the convolution with the second input reversed.
-            return Array(try partitioned(x, isCorrelation ? Array(y.reversed()) : y)[kept])
+            values = Array(try partitioned(first, isCorrelation ? Array(second.reversed()) : second)[kept])
+        }
+        return Scaled(values: values, exponent: ex + ey)
+    }
+
+    /// Refuses the FFT method for a result of `count` values when its one transform would be longer than
+    /// `longest` points, the 2²⁴ a transform takes (§6.4.1): only a forced `.fft` asks for one, since `.automatic`
+    /// takes the partitioned method past `longestTransform`.
+    static func admitTransform(of count: Int, longest: Int = DSP.longestTransformLength) throws(DSPError) {
+        let length = DSP.nextFastLength(count)
+        guard length <= longest else {
+            throw .invalidParameter(
+                stage: .none, parameter: "strategy",
+                reason: "the FFT method needs one transform of \(length) points, more than the 16 777 216 (2²⁴) a transform takes; .automatic and .partitioned compute this result")
         }
     }
 

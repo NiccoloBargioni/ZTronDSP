@@ -19,7 +19,8 @@ import ZTronDSPCore
 /// - Each frame is followed by zeros up to a fast length at or above `window + maxLag` before
 ///   it is transformed (the Wiener–Khinchin relation), so the result is the linear
 ///   autocorrelation and not the circular one (§6.12). The frame is not tapered and its mean
-///   is not removed. A lag at or past the window has no product and reads 0.
+///   is not removed. A lag at or past the window has no product and reads 0. A transform takes
+///   at most 2²⁴ points (`DSP.longestTransformLength`), so `window + maxLag` is at most 2²⁴.
 /// - `normalization` is that of `DSP.autocorrelate`; `.coefficient` divides by the value at
 ///   lag 0, and a frame whose value at lag 0 does not exceed `floor` is zeros (NUM-1).
 /// - Every lag is right to the floor of a single-precision transform under the value at lag
@@ -27,7 +28,8 @@ import ZTronDSPCore
 ///   either sign, and a coefficient can exceed 1 by as much (§7.5, row 11).
 /// - Downstream the frames are `Lags`, the axis is lags in seconds, and `frameSize`,
 ///   `hopSize` and `featureRate` are those of this step (ENV-1). A frame's time is the time of
-///   the newest value of its window; no latency is added.
+///   the newest value of its window; no latency is added. It settles in one window: from
+///   `window` values after a start on, a frame holds only values that arrived since (STG-1).
 /// - On a signal of several channels, `channels` says what is correlated (MIC-6).
 ///
 /// Switched off, it suspends the rest of its branch (ACT-3). An immutable value, usable on any
@@ -43,7 +45,9 @@ public struct Autocorrelation: ContextDependentStep {
     public let maxLag: Int?
     /// What each frame is divided by, as in `DSP.autocorrelate`: `.none` unless told otherwise.
     public let normalization: CorrelationNormalization
-    /// The least value at lag 0 that `.coefficient` divides by.
+    /// The least value at lag 0 that `.coefficient` divides by: not negative, and representable in
+    /// single precision: 0, or between `Float.leastNormalMagnitude` and
+    /// `Float.greatestFiniteMagnitude`.
     public let floor: Double
     /// What is correlated on a signal of several channels (MIC-6): the mixdown unless told
     /// otherwise.
@@ -94,10 +98,10 @@ public struct Autocorrelation: ContextDependentStep {
     }
 
     /// Checks the values against the environment at the step's position (a sample rate, a window
-    /// and a last lag up to 2²⁴, a hop between 1 and the window, a finite floor that is not
-    /// negative, a transform length the backend supports, the channel `channels` names) and emits
-    /// the node. Equal autocorrelations at one position are one node (F5). Control context; may
-    /// allocate.
+    /// and a last lag up to 2²⁴, a hop between 1 and the window, a floor that is not negative and
+    /// that single precision holds, a transform length the backend supports, at most 2²⁴ points
+    /// for the stock one, the channel `channels` names) and emits the node. Equal autocorrelations
+    /// at one position are one node (F5). Control context; may allocate.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
         let rate = context.environment.sampleRate
         guard rate > 0, rate.isFinite else { throw context.invalid("sampleRate", "an autocorrelation needs the rate of the sequence it frames, and there is none here") }
@@ -105,13 +109,14 @@ public struct Autocorrelation: ContextDependentStep {
         let hop = try StageValidation.hop(hop, frame: window, named: "hop", in: context)
         let last = try StageValidation.value(maxLag ?? window - 1, named: "maxLag", in: 0 ... Autocorrelation.longest, context: context)
         guard floor >= 0, floor.isFinite else { throw context.invalid("floor", "the floor of a denominator is finite and not negative, not \(floor)") }
+        let narrowFloor = try StageValidation.singlePrecision(floor, named: "floor", in: context)
         let backend = backend
         let length = WienerKhinchin.transformLength(frame: window, lagCount: last + 1)
         guard backend.supports(length: length) else {
             throw context.invalid("backend", "\(type(of: backend)) does not transform frames of \(length) points")
         }
         let channel = try ChannelSelection.resolve(channels, in: context)
-        let key = Key(window: window, hop: hop, lagCount: last + 1, normalization: normalization, floor: Float(floor), channel: channel, backend: backendBox)
+        let key = Key(window: window, hop: hop, lagCount: last + 1, normalization: normalization, floor: narrowFloor, channel: channel, backend: backendBox)
         let normalization = normalization
         let channelCount = max(context.environment.channelCount, 1), blockFrames = context.maximumBlockFrames
         context.emit(.analysis(AnalysisStep(

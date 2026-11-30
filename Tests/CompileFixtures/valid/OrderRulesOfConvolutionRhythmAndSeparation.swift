@@ -169,7 +169,11 @@ struct ThreeRows: TempogramMethod {
 }
 
 struct EqualShares: MaskStrategy {
-    func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int) {
+    func makeMask(binCount: Int) throws(DSPError) -> any MaskFunction { EqualShareFunction() }
+}
+
+final class EqualShareFunction: MaskFunction {
+    func mask(_ component: UnsafePointer<Float>, against competitor: UnsafePointer<Float>, margin: Float, floor: Float, into mask: UnsafeMutablePointer<Float>, count: Int) {
         var index = 0
         while index < count {
             mask[index] = component[index] >= floor ? 0.5 : 0

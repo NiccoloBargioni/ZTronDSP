@@ -47,6 +47,19 @@ struct WaitingMedian: MedianStrategy {
     }
 }
 
+/// The three stock strategies of the offline median, as the arguments of a test.
+enum StockMedian: CaseIterable, Sendable {
+    case selectionNetwork, metal, automatic
+
+    var strategy: any MedianStrategy {
+        switch self {
+        case .selectionNetwork: SelectionNetworkMedian()
+        case .metal: MetalMedian()
+        case .automatic: AutomaticMedian()
+        }
+    }
+}
+
 /// `Implementation` resolved for the offline separation: the `.metal` median with its CPU
 /// fall-back (WP-612; GPU-1, GPU-3, GPU-4).
 @Suite("Offline separation")
@@ -279,7 +292,7 @@ struct OfflineSeparationTests {
         let ragged = await refusal { _ = try await DSP.harmonicPercussive(values, binCount: 32, select: .harmonic) }
         #expect(ragged.contains("Invalid parameter magnitudes") && ragged.contains("do not fill frames of 32 bins"), "\(ragged)")
         let binless = await refusal { _ = try await DSP.harmonicPercussiveMasks(of: values, binCount: 0) }
-        #expect(binless.contains("Invalid parameter magnitudes"), "\(binless)")
+        #expect(binless.contains("Invalid parameter binCount"), "\(binless)")
         let even = await refusal { _ = try await DSP.harmonicPercussive(values, binCount: 33, select: .harmonic, timeKernel: 30) }
         #expect(even.contains("Invalid parameter timeKernel"), "\(even)")
         let none = await refusal { _ = try await DSP.harmonicPercussiveMasks(of: values, binCount: 33, frequencyKernel: 0) }
@@ -312,5 +325,199 @@ struct OfflineSeparationTests {
         let filter = try AutomaticMedian().makeFilter(kernel: 3, binCount: 4, along: .frequency, implementation: .automatic, crossovers: always)
         #expect(filter is FrequencyLaneMedian)
         #expect(MedianOffline.reflected(-1, count: 4) == 0 && MedianOffline.reflected(4, count: 4) == 3 && MedianOffline.reflected(9, count: 4) == 1 && MedianOffline.reflected(-5, count: 4) == 3)
+    }
+
+    /// D1 (A-32, B-28; Verifier A's `e10SeparationParameters`): offline, a margin single
+    /// precision holds as +∞ and a floor it holds as 0 are refused by both entries, naming the
+    /// parameter; a margin it holds keeps A-32's steady bin harmonic.
+    @Test func offlineMarginsAndFloorsBeyondSinglePrecisionAreRefused() async throws {
+        let values = values
+        func refusal(_ body: @Sendable () async throws -> Void) async -> String { await failure(body).map { "\($0)" } ?? "no error" }
+        for margin in [3.5e38, 1e39, .greatestFiniteMagnitude] {
+            let masks = await refusal { _ = try await DSP.harmonicPercussiveMasks(of: values, binCount: 33, harmonicMargin: margin, median: .selectionNetwork) }
+            #expect(masks.contains("Invalid parameter harmonicMargin") && masks.contains("single precision"), "\(margin): \(masks)")
+            let kept = await refusal { _ = try await DSP.harmonicPercussive(values, binCount: 33, select: .percussive, percussiveMargin: margin, median: .selectionNetwork) }
+            #expect(kept.contains("Invalid parameter percussiveMargin") && kept.contains("single precision"), "\(margin): \(kept)")
+        }
+        for floor in [1e-46, 7e-46, 5e-324, 1e-40] {
+            let masks = await refusal { _ = try await DSP.harmonicPercussiveMasks(of: values, binCount: 33, floor: floor, median: .selectionNetwork) }
+            #expect(masks.contains("Invalid parameter floor") && masks.contains("single precision"), "\(floor): \(masks)")
+            let kept = await refusal { _ = try await DSP.harmonicPercussive(values, binCount: 33, select: .harmonic, floor: floor, median: .selectionNetwork) }
+            #expect(kept.contains("Invalid parameter floor") && kept.contains("single precision"), "\(floor): \(kept)")
+        }
+        // A-32's steady bin: 9 frames of 8 bins, bin 3 at 1 in every frame. Its median along
+        // frequency is 0, so the harmonic mask there is 1 for every margin single precision holds.
+        var steady = [[Float]](repeating: [Float](repeating: 0, count: 8), count: 9)
+        for frame in steady.indices { steady[frame][3] = 1 }
+        for mask in [SoftMask() as any MaskStrategy, HardMask()] {
+            let masks = try await DSP.harmonicPercussiveMasks(
+                of: steady.flatMap { $0 }, binCount: 8, timeKernel: 3, frequencyKernel: 3, mask: mask, harmonicMargin: 3.4e38, median: .selectionNetwork)
+            #expect(masks.harmonic[4 * 8 + 3] == 1, "\(mask): \(masks.harmonic[4 * 8 + 3])")
+        }
+    }
+
+    // MARK: The arithmetic of the masks offline (D8: B-17, B-18)
+
+    /// B-17 offline: a spectrogram all at the top of the range of single precision, with margins whose products with
+    /// a median overflow it, gives the masks of the definition and the components under them, within 10⁻⁶ (soft,
+    /// power 2), from `harmonicPercussiveMasks` and from `harmonicPercussive`.
+    @Test func theMarginMultipliesTheRatio() async throws {
+        let top = Float.greatestFiniteMagnitude
+        let cases: [(level: Float, harmonicMargin: Double, percussiveMargin: Double, shares: [Double])] = [
+            (top, 2, 2, [0.2, 0.2, 0.6]), (top / 2, 3, 1, [0.1, 0.5, 0.4]), (1e38, 4, 4, [1.0 / 17, 1.0 / 17, 15.0 / 17]),
+        ]
+        for (level, harmonicMargin, percussiveMargin, expected) in cases {
+            let label = "magnitudes \(level), margins \(harmonicMargin) and \(percussiveMargin)"
+            let spectrogram = [Float](repeating: level, count: 9 * 8)
+            let masks = try await DSP.harmonicPercussiveMasks(
+                of: spectrogram, binCount: 8, timeKernel: 3, frequencyKernel: 3, harmonicMargin: harmonicMargin, percussiveMargin: percussiveMargin,
+                median: .selectionNetwork)
+            expectClose(masks.harmonic, [Double](repeating: expected[0], count: spectrogram.count), .absolute(1e-6), "\(label): the harmonic mask")
+            expectClose(masks.percussive, [Double](repeating: expected[1], count: spectrogram.count), .absolute(1e-6), "\(label): the percussive mask")
+            for (component, share) in zip(HarmonicPercussiveComponent.allCases, expected) {
+                let kept = try await DSP.harmonicPercussive(
+                    spectrogram, binCount: 8, select: component, timeKernel: 3, frequencyKernel: 3, harmonicMargin: harmonicMargin,
+                    percussiveMargin: percussiveMargin, median: .selectionNetwork)
+                expectClose(kept.map { Double($0) / Double(level) }, [Double](repeating: share, count: spectrogram.count), .absolute(1e-6), "\(label): \(component)")
+            }
+        }
+    }
+
+    /// B-18 offline: a spectrogram of 10⁻³⁹ everywhere, subnormal, under a floor of 0 gives masks of ½ and ½ and
+    /// leaves nothing to the residual, for every power.
+    @Test(arguments: [1.0, 2.0, 3.0])
+    func subnormalMediansGetTheShareOfTheDefinition(power: Double) async throws {
+        let spectrogram = [Float](repeating: Float(1e-39 as Double), count: 9 * 8)
+        let masks = try await DSP.harmonicPercussiveMasks(
+            of: spectrogram, binCount: 8, timeKernel: 3, frequencyKernel: 3, mask: .soft(power: power), floor: 0, median: .selectionNetwork)
+        let residual = try await DSP.harmonicPercussive(
+            spectrogram, binCount: 8, select: .residual, timeKernel: 3, frequencyKernel: 3, mask: .soft(power: power), floor: 0, median: .selectionNetwork)
+        let halves = masks.harmonic.allSatisfy { $0 == 0.5 } && masks.percussive.allSatisfy { $0 == 0.5 }
+        #expect(halves && residual.allSatisfy { $0 == 0 }, "power \(power): \(masks.harmonic.prefix(4)), \(masks.percussive.prefix(4)), residual \(residual.prefix(4))")
+    }
+
+    // MARK: Every side refuses the same inputs (fix cycle 1 of M5b, D3)
+
+    /// D3 (B-27, A-NB14, BL-10; Verifier B's `vb612NonFiniteData` and `vb612EdgeCasesOfTheData`,
+    /// Verifier A's `e12OfflineData`): a magnitude that is not finite, or is negative, is refused by
+    /// both entries, by its index, whichever side the medians would be taken on, where a NaN gave the
+    /// GPU the masks +∞ gives and the CPU others. −0 is a magnitude of 0.
+    @Test(arguments: StockMedian.allCases)
+    func magnitudesThatAreNotFiniteOrAreNegativeAreRefusedOnEverySide(median: StockMedian) async throws {
+        _ = try await MetalContext.shared()
+        let strategy = median.strategy, always = always, never = never
+        // B-27's shape: one value spoiled in 16 frames of 12 bins; BL-10's: −1 everywhere.
+        let base = randomFrames(count: 16, bins: 12, seed: 6_123, ties: false).flatMap { $0 }.map { $0 + 0.1 }
+        var cases: [(values: [Float], bins: Int, index: Int, value: Float)] = []
+        for value in [Float.nan, .infinity, -.infinity, -Float.nan] {
+            var values = base
+            values[5 * 12 + 6] = value
+            cases.append((values, 12, 5 * 12 + 6, value))
+        }
+        cases.append(([Float](repeating: -1, count: 64), 8, 0, -1))
+        for (values, bins, index, value) in cases {
+            for crossovers in [always, never] {
+                let masks = await failure {
+                    _ = try await DSP.harmonicPercussiveMasks(of: values, binCount: bins, timeKernel: 5, frequencyKernel: 5, median: strategy, crossovers: crossovers)
+                }
+                let component = await failure {
+                    _ = try await DSP.harmonicPercussive(values, binCount: bins, select: .harmonic, timeKernel: 5, frequencyKernel: 5, median: strategy, crossovers: crossovers)
+                }
+                for (entry, error) in [("masks", masks), ("component", component)] {
+                    guard case .invalidParameter(_, let parameter, let reason)? = error else {
+                        Issue.record("\(median), \(entry): \(value) at \(index) is refused with invalidParameter, not \(error.map { "\($0)" } ?? "separated")")
+                        continue
+                    }
+                    #expect(parameter == "magnitudes" && reason == "magnitudes[\(index)] is \(value): a magnitude is a finite number that is not negative",
+                            "\(median), \(entry): \(parameter): \(reason)")
+                }
+            }
+        }
+        // Zeros of either sign are magnitudes, separated alike on every side.
+        let zeros = (0 ..< 64).map { $0 % 3 == 0 ? Float(-0.0) : Float(0) }
+        let separated = try await DSP.harmonicPercussiveMasks(of: zeros, binCount: 8, median: strategy)
+        let reference = try await DSP.harmonicPercussiveMasks(of: zeros, binCount: 8, median: .selectionNetwork)
+        let same = separated.harmonic.map { $0.bitPattern } == reference.harmonic.map { $0.bitPattern }
+            && separated.percussive.map { $0.bitPattern } == reference.percussive.map { $0.bitPattern }
+        #expect(separated.harmonic.count == 64 && same, "\(median): \(separated.harmonic)")
+    }
+
+    /// D3 (B-29, BL-6; Verifier B's `vb612LargestBinCount`): a spectrum of the separation has at most
+    /// 2²⁴ bins, as a lane of the CPU median holds, whichever side computes: past it the GPU computed
+    /// where the CPU lanes refused. One frame of 2²⁴ + 1 bins (64 MiB) is refused before anything is
+    /// allocated; 2²⁴ bins and no frame give no frame. The kernels there are 1, so that the filters
+    /// the CPU makes even for no frame hold 2 × 64 MiB, not 31 times as much (Rules, Tests).
+    @Test(.serialized, arguments: StockMedian.allCases)
+    func theBinsAreBoundedAlikeOnEverySide(median: StockMedian) async throws {
+        _ = try await MetalContext.shared()
+        let strategy = median.strategy, always = always, never = never
+        let wide = (1 << 24) + 1
+        for values in [[Float](repeating: 0.5, count: wide), []] {
+            for crossovers in [always, never] {
+                let masks = await failure { _ = try await DSP.harmonicPercussiveMasks(of: values, binCount: wide, median: strategy, crossovers: crossovers) }
+                let component = await failure { _ = try await DSP.harmonicPercussive(values, binCount: wide, select: .percussive, median: strategy, crossovers: crossovers) }
+                for (entry, error) in [("masks", masks), ("component", component)] {
+                    guard case .invalidParameter(_, let parameter, let reason)? = error else {
+                        Issue.record("\(median), \(entry), \(values.count / wide) frame(s) of 2²⁴ + 1 bins: refused with invalidParameter, not \(error.map { "\($0)" } ?? "separated")")
+                        continue
+                    }
+                    #expect(parameter == "binCount" && reason == "a spectrum of the separation has between 1 and 16 777 216 bins (2²⁴), as a lane of the median holds, not 16777217",
+                            "\(median), \(entry): \(parameter): \(reason)")
+                }
+            }
+        }
+        let none = try await DSP.harmonicPercussiveMasks(of: [], binCount: 1 << 24, timeKernel: 1, frequencyKernel: 1, median: strategy)
+        let nothing = try await DSP.harmonicPercussive([], binCount: 1 << 24, select: .harmonic, timeKernel: 1, frequencyKernel: 1, median: strategy)
+        #expect(none.harmonic.isEmpty && none.percussive.isEmpty && nothing.isEmpty, "\(median): 2²⁴ bins and no frame give no frame")
+    }
+
+    /// D3 (A-NB15, A-NB18; Verifier B's `vb612TrapStrategyFilter`): the offline median of every
+    /// stock strategy refuses the same inputs, with the same parameter and the same words, whichever
+    /// side computes: a row count outside 1 … 2²⁴ (`MetalMedian` returned nothing for `Int.max`),
+    /// values that do not fill frames, a kernel that is not odd or lies outside 1 … 255, and a value
+    /// that is not finite. The GPU used to say "columns", `count` and `length` where the CPU said
+    /// "frames".
+    @Test(arguments: StockMedian.allCases)
+    func everyOfflineMedianRefusesTheSameInputs(median: StockMedian) async throws {
+        _ = try await MetalContext.shared()
+        let strategy = median.strategy
+        let frames = (0 ..< 12).map { Float($0 % 5) + 0.5 }
+        var spoiled = frames, infinite = frames
+        spoiled[5] = .nan
+        infinite[7] = -.infinity
+        let rows = "a frame of a spectrogram holds between 1 and 16 777 216 values (2²⁴), as a lane of the median does, not "
+        let kernels = "a median is taken over an odd number of values from 1 to 255, not "
+        let cases: [(values: [Float], rowCount: Int, kernel: Int, parameter: String, reason: String)] = [
+            ([], 0, 3, "rowCount", rows + "0"), ([], (1 << 24) + 1, 3, "rowCount", rows + "16777217"), ([], Int.max, 3, "rowCount", rows + "\(Int.max)"),
+            (frames, 0, 3, "rowCount", rows + "0"), (frames, -1, 3, "rowCount", rows + "-1"),
+            (Array(frames.prefix(11)), 4, 3, "values", "11 values do not fill frames of 4"),
+            (frames, 4, 0, "kernel", kernels + "0"), (frames, 4, 2, "kernel", kernels + "2"), (frames, 4, 257, "kernel", kernels + "257"),
+            (frames, 4, Int.max, "kernel", kernels + "\(Int.max)"),
+            (spoiled, 4, 3, "values", "values[5] is nan, not a finite number: a median filter takes finite values only (NUM-1)"),
+            (infinite, 4, 3, "values", "values[7] is -inf, not a finite number: a median filter takes finite values only (NUM-1)"),
+        ]
+        #expect(MedianNetwork.maximumCount == 255)
+        for (values, rowCount, kernel, expectedParameter, expectedReason) in cases {
+            for axis in [MedianAxis.time, .frequency] {
+                for crossovers in [always, never] {
+                    var thrown: DSPError?
+                    do throws(DSPError) {
+                        _ = try strategy.filter(values, rowCount: rowCount, kernel: kernel, along: axis, crossovers: crossovers, checkpoint: nil)
+                    } catch {
+                        thrown = error
+                    }
+                    guard case .invalidParameter(_, let parameter, let reason)? = thrown else {
+                        Issue.record("\(median): \(values.count) values, rowCount \(rowCount), kernel \(kernel), \(axis): refused with invalidParameter, not \(thrown.map { "\($0)" } ?? "filtered")")
+                        continue
+                    }
+                    #expect(parameter == expectedParameter && reason == expectedReason, "\(median): rowCount \(rowCount), kernel \(kernel), \(axis): \(parameter): \(reason)")
+                }
+            }
+        }
+        // What passes the checks is filtered, alike on every side.
+        for axis in [MedianAxis.time, .frequency] {
+            let filtered = try strategy.filter(frames, rowCount: 4, kernel: 3, along: axis, crossovers: always, checkpoint: nil)
+            #expect(filtered == MedianOracle.filter(frames, rowCount: 4, kernel: 3, along: axis == .time ? .time : .frequency), "\(median), \(axis)")
+        }
     }
 }

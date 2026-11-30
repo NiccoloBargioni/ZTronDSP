@@ -103,6 +103,7 @@ return are immutable values, usable on any thread.
 - ``HarmonicPercussive``
 - ``HarmonicPercussiveComponent``
 - ``MaskStrategy``
+- ``MaskFunction``
 - ``SoftMask``
 - ``HardMask``
 - ``MedianStrategy``

@@ -194,7 +194,7 @@ struct InverseExampleTests {
         // snippet:begin report-use
         let report = try await PreEmphasis().inversionReport(for: noise, sampleRate: 48_000)
         #expect(report.stage == "PreEmphasis" && report.inverse == "DeEmphasis" && report.isExactlyInvertible)
-        try #require(report.conditions.count == 1)
+        try #require(report.conditions.count == 3) // its own, then the two of every round trip (INV-5)
         let condition = report.conditions[0]
         #expect(condition.name == "a stable inverse" && condition.holds && condition.isNecessary && condition.observed == 0.97)
         expectClose(condition.margin, 0.03, .absolute(1.0e-12))
@@ -207,7 +207,7 @@ struct InverseExampleTests {
         #expect(report.roundTrip?.original == noise)
         // Without a signal: the condition, which does not depend on one, and nothing measured.
         let bare = try await PreEmphasis().inversionReport()
-        #expect(bare.conditions == report.conditions && bare.measuredError == nil && bare.roundTrip == nil)
+        #expect(bare.conditions == [condition] && bare.measuredError == nil && bare.roundTrip == nil)
         // Where the stage follows something, it is examined on what arrives (§6.13).
         let after = try await PreEmphasis().inversionReport(for: noise, sampleRate: 48_000, after: Pipeline { Gain(.decibels(-6)) })
         let scaled = try Pipeline { Gain(.decibels(-6)) }.process(noise, format: mono48)

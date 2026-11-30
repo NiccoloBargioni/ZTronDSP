@@ -1619,6 +1619,8 @@ swift.type.method      StageValidation.band(from:to:named:in:) : static func ban
 swift.type.method      StageValidation.finite(_:named:in:) : static func finite<T>(_ value: T, named parameter: String, in context: LoweringContext) throws(DSPError) -> T where T : BinaryFloatingPoint
 swift.type.method      StageValidation.frequency(_:named:in:allowingZero:allowingNyquist:) : static func frequency(_ frequency: Frequency, named parameter: String, in context: LoweringContext, allowingZero: Bool = false, allowingNyquist: Bool = false) throws(DSPError) -> Double
 swift.type.method      StageValidation.hop(_:frame:named:in:) : static func hop(_ hop: Int, frame: Int, named parameter: String, in context: LoweringContext) throws(DSPError) -> Int
+swift.type.method      StageValidation.singlePrecision(_:named:) : static func singlePrecision(_ value: Double, named parameter: String) throws(DSPError) -> Float
+swift.type.method      StageValidation.singlePrecision(_:named:in:) : static func singlePrecision(_ value: Double, named parameter: String, in context: LoweringContext) throws(DSPError) -> Float
 swift.type.method      StageValidation.transformLength(_:named:in:) : static func transformLength(_ length: Int, named parameter: String, in context: LoweringContext) throws(DSPError) -> Int
 swift.type.method      StageValidation.value(_:named:atLeast:context:) : static func value<T>(_ value: T, named parameter: String, atLeast minimum: T, context: LoweringContext) throws(DSPError) -> T where T : Comparable
 swift.type.method      StageValidation.value(_:named:in:context:) : static func value<T>(_ value: T, named parameter: String, in range: ClosedRange<T>, context: LoweringContext) throws(DSPError) -> T where T : Comparable
@@ -1677,6 +1679,7 @@ swift.type.property    ComplexValues.valuesTag : static var valuesTag: DomainTag
 swift.type.property    ConstantQFrequency.axisTag : static var axisTag: DomainTag.Axis { get }
 swift.type.property    CrossoverTable.shipped : static let shipped: CrossoverTable
 swift.type.property    DSP.decibelFloor : static let decibelFloor: Double
+swift.type.property    DSP.longestTransformLength : static let longestTransformLength: Int
 swift.type.property    DSPEngine.shared : static let shared: DSPEngine
 swift.type.property    DSPEnvironment.reference : static let reference: DSPEnvironment
 swift.type.property    DSPEnvironmentKey.defaultValue : static var defaultValue: Self.Value { get }

@@ -22,6 +22,8 @@ Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | unwrap
 Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | removeRamp
 Sources/ZTronDSPAnalysis/Nodes/CepstrumNodes.swift | addRamp
 Sources/ZTronDSPAnalysis/Nodes/LevelAndWaveformNodes.swift | meanSquareInDouble
+Sources/ZTronDSPAnalysis/Nodes/OnsetStrengthNode.swift | meanOfRises
+Sources/ZTronDSPAnalysis/Separation/MaskStrategy.swift | hardShares
 Sources/ZTronDSPCore/Toolkit/RateChange.swift | subsample
 Sources/ZTronDSPCore/Toolkit/RateChange.swift | upsample
 Sources/ZTronDSPCore/Toolkit/Ramp.swift | render

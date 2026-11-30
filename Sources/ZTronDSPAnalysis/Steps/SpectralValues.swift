@@ -94,15 +94,20 @@ public struct Power: ContextDependentStep {
 /// any thread; `lower(_:)` runs on the control context and may allocate.
 public struct Decibels: ContextDependentStep {
     /// What reads 0 dB, in the unit of the values: an amplitude for magnitudes, a power for
-    /// powers.
+    /// powers. Positive, and representable in single precision: between
+    /// `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude`.
     public let reference: Double
-    /// The least value the step writes, in decibels.
+    /// The least value the step writes, in decibels: representable in single precision (0, or
+    /// between `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude` in magnitude),
+    /// and standing for a linear value, `reference · 10^(floor / 20)` after magnitudes or
+    /// `reference · 10^(floor / 10)` after powers, at most `Float.greatestFiniteMagnitude`.
     public let floor: Double
     /// The step's switch: off, it suspends the rest of its branch (ACT-3).
     public let activation: StageActivation
 
     /// Decibels relative to `reference`, clamped at `floor`. Nothing is checked here: `lower(_:)`
-    /// requires a positive, finite reference and a finite floor when the plan is compiled.
+    /// requires a positive reference and a floor that single precision holds when the plan is
+    /// compiled.
     public init(reference: Double = 1, floor: Double = DSP.decibelFloor, isActive: some ActivationSource = .active) {
         self.reference = reference
         self.floor = floor
@@ -120,15 +125,31 @@ public struct Decibels: ContextDependentStep {
     /// Checks the reference and the floor and emits the node: `20·log₁₀` after magnitudes,
     /// `10·log₁₀` after powers. Control context; may allocate.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
-        guard reference > 0, reference.isFinite else { throw context.invalid("reference", "the reference of a decibel value is positive and finite, not \(reference)") }
-        _ = try StageValidation.finite(floor, named: "floor", in: context)
-        let operation: SpectralValueOperation
-        if case .spectrum(_, .power) = context.domain {
-            operation = .decibelsFromPower(reference: Float(reference), floor: Float(floor))
-        } else {
-            operation = .decibelsFromAmplitude(reference: Float(reference), floor: Float(floor))
-        }
+        let isPower: Bool
+        if case .spectrum(_, .power) = context.domain { isPower = true } else { isPower = false }
+        let (reference, floor) = try Decibels.checked(reference: reference, floor: floor, isPower: isPower)
+        let operation: SpectralValueOperation = isPower
+            ? .decibelsFromPower(reference: reference, floor: floor) : .decibelsFromAmplitude(reference: reference, floor: floor)
         try operation.emit(named: "Decibels", in: &context)
+    }
+
+    /// The reference and the floor as the node uses them, checked (NUM-1, §9.3): a positive reference
+    /// and a floor that single precision holds, and a floor that stands for a linear value single
+    /// precision holds too. A linear floor that underflows to 0 is accepted: the node clamps in
+    /// decibels, and such a floor clamps nothing a `Float` holds. The lowering and the inversion
+    /// report both call it, so that they cannot disagree. Usable on any thread; it allocates only
+    /// the error it throws.
+    static func checked(reference: Double, floor: Double, isPower: Bool) throws(DSPError) -> (reference: Float, floor: Float) {
+        guard reference > 0, reference.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: "reference", reason: "the reference of a decibel value is positive and finite, not \(reference)")
+        }
+        let narrowReference = try StageValidation.singlePrecision(reference, named: "reference")
+        let narrowFloor = try StageValidation.singlePrecision(floor, named: "floor")
+        let linear = Double(narrowReference) * Foundation.pow(10, Double(narrowFloor) / (isPower ? 10 : 20))
+        guard linear <= Double(Float.greatestFiniteMagnitude) else {
+            throw .invalidParameter(stage: .none, parameter: "floor", reason: "a floor of \(floor) dB stands for \(linear) times the reference, more than single precision holds")
+        }
+        return (narrowReference, narrowFloor)
     }
 }
 
@@ -159,13 +180,15 @@ extension LinearValueKind where Values == PowerValues {
 /// An immutable value, usable on any thread; `lower(_:)` runs on the control context and may
 /// allocate.
 public struct InverseDecibels<Values: LinearValued>: ContextDependentStep {
-    /// What 0 dB stands for, in the unit of the values produced.
+    /// What 0 dB stands for, in the unit of the values produced: positive, and representable in
+    /// single precision: between `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude`.
     public let reference: Double
     /// The step's switch: off, it suspends the rest of its branch (ACT-3).
     public let activation: StageActivation
 
     /// Back to the kind of value `values` names, relative to `reference`. Nothing is checked here:
-    /// `lower(_:)` requires a positive, finite reference when the plan is compiled.
+    /// `lower(_:)` requires a positive reference that single precision holds when the plan is
+    /// compiled.
     public init(_ values: LinearValueKind<Values>, reference: Double = 1, isActive: some ActivationSource = .active) {
         self.reference = reference
         activation = isActive.stageActivation
@@ -187,8 +210,9 @@ public struct InverseDecibels<Values: LinearValued>: ContextDependentStep {
     /// `reference · 10^(dB / 10)` for powers. Control context; may allocate.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
         guard reference > 0, reference.isFinite else { throw context.invalid("reference", "the reference of a decibel value is positive and finite, not \(reference)") }
+        let reference = try StageValidation.singlePrecision(reference, named: "reference", in: context)
         let operation: SpectralValueOperation = Values.valuesTag == .power
-            ? .powerFromDecibels(reference: Float(reference)) : .amplitudeFromDecibels(reference: Float(reference))
+            ? .powerFromDecibels(reference: reference) : .amplitudeFromDecibels(reference: reference)
         try operation.emit(named: "InverseDecibels", in: &context)
     }
 }

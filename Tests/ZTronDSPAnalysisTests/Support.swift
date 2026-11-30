@@ -194,6 +194,21 @@ func nodeNames(_ steps: [IRStep]) -> [String] {
     return names
 }
 
+/// The analysis nodes a lowered pipeline holds, branches included, made as a plan makes them
+/// (`ExecutionPlan`): what a node declares, its latency and its settling time, is read there.
+func madeNodes(_ steps: [IRStep]) throws -> [any AnalysisNode] {
+    var nodes: [any AnalysisNode] = []
+    for step in steps {
+        switch step {
+        case .node(let node): nodes.append(try node.step.make())
+        case .branch(let branch): nodes += try madeNodes(branch.steps)
+        case .region(let region): nodes += try madeNodes(region.steps)
+        case .kernel, .emission, .gate: break
+        }
+    }
+    return nodes
+}
+
 /// The message of the error a throwing expression raises, or `nil` when it does not throw.
 func errorMessage(_ body: () throws -> Void) -> String? {
     do {
@@ -258,4 +273,26 @@ final class FixedFramesNode: AnalysisNode {
     }
 
     func reset() {}
+}
+
+/// The seam of `ztd_internal.h` for a refused allocation, as the core's tests have it (`CoverageAllocationSeam`): the
+/// C layer's constructors that ask `ztd_may_allocate()` take "no" for the system's answer once, for request number
+/// `index` of the calling thread. The two functions are in no header; they are looked up by name, as the C target's
+/// own tests do.
+enum AllocationSeam {
+    private static let functions: (fail: @convention(c) (Int32) -> Void, isPending: @convention(c) () -> Bool)? = {
+        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)   // RTLD_DEFAULT
+        guard let fail = dlsym(anyImage, "ztd_fail_allocation"), let pending = dlsym(anyImage, "ztd_allocation_failure_is_pending") else { return nil }
+        return (unsafeBitCast(fail, to: (@convention(c) (Int32) -> Void).self), unsafeBitCast(pending, to: (@convention(c) () -> Bool).self))
+    }()
+
+    /// Runs `body` with request number `index` of this thread refused, and returns whether the
+    /// request was made at all.
+    static func refusing(_ index: Int, _ body: () -> Void) throws -> Bool {
+        let seam = try #require(functions, "the seam of ztd_internal.h is not in the image")
+        seam.fail(Int32(index))
+        defer { seam.fail(-1) }
+        body()
+        return !seam.isPending()
+    }
 }

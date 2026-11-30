@@ -17,6 +17,12 @@ import ZTronDSPCore
 /// output the signal and the kernel can give, whatever the output itself is (§7.5, rows 8 and
 /// 10). The crossovers are those of the `CrossoverTable` in force (§7.4).
 ///
+/// For a whole signal the operands are scaled by powers of two so that the largest magnitude
+/// of each lies between 1 and 2, and the result is scaled back: this changes no value that
+/// single precision holds, and keeps every method within its range. A value of an operand more
+/// than 2¹²⁶ below the largest of its operand loses digits to that range; a result beyond it is
+/// ±`Float.greatestFiniteMagnitude`.
+///
 /// An immutable value, usable on any thread; it does not allocate.
 public enum ConvolutionStrategy: Hashable, Sendable, CaseIterable {
     /// The sum of products.
@@ -43,7 +49,9 @@ public enum ConvolutionStrategy: Hashable, Sendable, CaseIterable {
 /// sample for sample, as far as the stream has come: after `N` samples, the first `N` values
 /// of the full convolution. The kernel is taken as causal, so the stage declares no latency
 /// (REAL-5); a kernel that is a linear-phase filter delays the signal by `(K − 1) / 2`
-/// samples like any such filter, and `Filter(FIRSystem { … })` is the stage that says so.
+/// samples like any such filter, and `Filter(FIRSystem { … })` is the stage that says so. It
+/// settles in `K − 1` samples, one less than the kernel: from then on its output holds nothing
+/// of what came before a start (STG-1).
 ///
 /// - `.automatic`, the default: the plan runs the kernel directly below the crossover length
 ///   of the engine's table, and as a partitioned convolution from it on (REAL-4), whose
@@ -108,6 +116,12 @@ public struct Convolve: SequenceStage {
             context.emit(.fir(taps: kernel, latency: 0))
             return
         }
+        // The plan's own direct kernel refuses a rate at which it cannot count its fade; a forced
+        // one refuses it too (SEL-6).
+        if !wantsPartitioned, Convolve.fadeFrames(at: context.environment.sampleRate) == nil {
+            throw context.invalid(
+                "sampleRate", "the 10 ms over which the direct kernel exchanges its taps are not a number of frames it can count at \(context.environment.sampleRate) Hz")
+        }
 
         // A choice against the table: the same C kernels, made here by name.
         let taps = kernel
@@ -115,9 +129,17 @@ public struct Convolve: SequenceStage {
             if wantsPartitioned {
                 return ztd_partitioned_create(UInt32(channels), taps, UInt32(taps.count), UInt32(Convolve.partition(forBlocksOf: maximumFrames)), 0)
             }
-            // Taps that change are cross-faded over 10 ms, as the plan's own direct kernel does.
-            return ztd_fir_create(UInt32(channels), taps, UInt32(taps.count), 0, UInt32(max((0.010 * rate).rounded(), 1)))
+            // Taps that change are cross-faded over 10 ms, as the plan's own direct kernel does. The
+            // lowering has refused a rate without a count, so the fallback is never taken; it keeps
+            // a conversion that can trap out of the closure.
+            return ztd_fir_create(UInt32(channels), taps, UInt32(taps.count), 0, Convolve.fadeFrames(at: rate) ?? UInt32.max)
         }))
+    }
+
+    /// The frames of the 10 ms over which the direct kernel cross-fades taps that change, at least one, as the plan's own
+    /// direct kernel counts them; `nil` where no `UInt32` holds them.
+    static func fadeFrames(at rate: Double) -> UInt32? {
+        UInt32(exactly: Swift.max((0.010 * rate).rounded(), 1))
     }
 
     /// The partition of a partitioned kernel that takes blocks of at most `frames` frames: the

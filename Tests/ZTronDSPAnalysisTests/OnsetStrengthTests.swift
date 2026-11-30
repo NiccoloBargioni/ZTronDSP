@@ -119,16 +119,44 @@ struct OnsetStrengthTests {
             let poisoned = try curve(of: frames(levels), step), clean = try curve(of: frames(replaced), step)
             #expect(poisoned.count == 64 && clean.count == 64)
             #expect(poisoned.allSatisfy { $0.value.isFinite && $0.value >= 0 }, "no NaN, no infinity (NUM-1)")
-            // No value where the mean is not finite, rather than a value that is not a number or an
-            // onset of ∞ dB: the frame that holds the NaN, the frame `lag` later that is compared
-            // with it, and the frame in which a band rises to +∞.
-            let none = [holding, holding + step.lag, rising]
-            let written = none.map { "frame \($0): \(poisoned[$0].value) dB, confidence \(poisoned[$0].confidence)" }
-            #expect(none.allSatisfy { poisoned[$0].value == 0 && poisoned[$0].confidence == 0 }, "\(written)")
-            let differing = poisoned.indices.filter { !none.contains($0) && poisoned[$0] != clean[$0] }
+            // Where the mean is not finite in single precision it is taken again in double precision, with
+            // confidence 1 as every value after the first `lag` (D6, CR-040 item 1): a rise that is not a number
+            // counts as none, and a mean beyond the range is the largest value. The frames: the one that holds
+            // the NaN, the one `lag` later that is compared with it, and the one in which a band rises to +∞.
+            let redone = [holding, holding + step.lag, rising]
+            let written = redone.map { "frame \($0): \(poisoned[$0].value) dB, confidence \(poisoned[$0].confidence)" }
+            #expect(redone.allSatisfy { poisoned[$0].confidence == 1 } && poisoned[rising].value == .greatestFiniteMagnitude, "\(written)")
+            // At the NaN its band rises by nothing, as from the floor: the value of the levels the floor makes of them.
+            expectClose(poisoned[holding].value, clean[holding].value, .relative(1e-6), "\(written)")
+            // Compared with the NaN its band rises by nothing either, where the level of the floor would rise.
+            #expect(poisoned[holding + step.lag].value <= clean[holding + step.lag].value, "\(written)")
+            if step.lag == 1 && step.maxSize == 1 {
+                // The mean over the eight bands of the rises of the seven that are numbers, in double precision.
+                var sum = 0.0
+                for band in 0 ..< 8 {
+                    let rise = Double(Swift.max(levels[(holding + 1) * 8 + band], -80)) - Double(Swift.max(levels[holding * 8 + band], -80))
+                    if rise > 0 { sum += rise }
+                }
+                expectClose(poisoned[holding + 1].value, sum / 8, .relative(1e-6), "\(written)")
+            }
+            let differing = poisoned.indices.filter { !redone.contains($0) && poisoned[$0] != clean[$0] }
             #expect(differing.isEmpty, "every other value is that of the levels the floor makes of them; frames \(differing) are not")
             print("measured WP-525: the non-finite fixture as levels, lag \(step.lag), maximum over \(step.maxSize): \(written.joined(separator: "; ")); frame 32 (−∞): \(poisoned[32].value) dB, confidence \(poisoned[32].confidence); \(differing.count) other values differ from those of the levels the floor makes of them")
         }
+    }
+
+    /// A-10's second path (D6, CR-040 item 1): where the sum of the rises is not finite in single precision the mean
+    /// is taken again in double precision, and the value has confidence 1, as every value after the first `lag`.
+    @Test func aRiseBeyondTheRangeOfASumIsStillAValue() throws {
+        // Each band rises by 6 · 10³⁸, +∞ in single precision: a mean beyond the range is its largest value.
+        let low = [Float](repeating: -3e38, count: 40), high = [Float](repeating: 3e38, count: 40)
+        let beyond = try curve(of: [low, high], OnsetStrength(floor: -3e38))
+        #expect(beyond.count == 2 && beyond.last?.value == Float.greatestFiniteMagnitude && beyond.last?.confidence == 1, "\(beyond)")
+        // Each band rises by 10³⁸: the sum, 4 · 10³⁹, lies beyond single precision, the mean inside it.
+        let quiet = [Float](repeating: 0, count: 40), loud = [Float](repeating: 1e38, count: 40)
+        let inside = try curve(of: [quiet, loud], OnsetStrength())
+        #expect(inside.count == 2 && inside.last?.confidence == 1, "\(inside)")
+        expectClose(inside.last?.value ?? 0, 1e38, .relative(1e-6))
     }
 
     // MARK: Downstream: a novelty curve (§5.2, ENV-1)
@@ -220,6 +248,23 @@ struct OnsetStrengthTests {
             .contains("OnsetStrength needs the frames of a spectral scope") == true)
     }
 
+    /// D1 (A-10, Verifier A's `e06OnsetStrength`): a floor single precision does not hold is
+    /// refused when the pipeline is attached; one it holds works on A-10's levels, the old trap
+    /// being a floor of +∞ in `Float`, levels of +∞, ∞ − ∞ and confidences of 0.
+    @Test func aFloorBeyondSinglePrecisionIsRefusedAndOneInsideItWorks() throws {
+        let rising: [[Float]] = [[-30, -30], [-20, -20], [-20, -20]]
+        for floor in [3.5e38, 1e39, Double.greatestFiniteMagnitude] {
+            let message = errorMessage { _ = try curve(of: rising, OnsetStrength(floor: floor)) }
+            #expect(message?.contains("Invalid parameter floor") == true && message?.contains("single precision") == true && message?.contains("OnsetStrength") == true,
+                    "\(floor): \(message ?? "attached")")
+        }
+        for floor in [3e38, -3e38] {
+            let values = try curve(of: rising, OnsetStrength(floor: floor))
+            #expect(values.map { $0.confidence } == [0, 1, 1], "floor \(floor): \(values)")
+            #expect(values.allSatisfy { $0.value.isFinite && $0.confidence.isFinite }, "floor \(floor): \(values)")
+        }
+    }
+
     // MARK: Cold start, latency, settling (ACT-10, STG-1)
 
     @Test func aColdStartForgetsTheFramesItComparedWith() throws {
@@ -245,5 +290,12 @@ struct OnsetStrengthTests {
                 .tap { $0.onsetStrength().emit(to: plain) }
                 .tap { $0.onsetStrength(lag: 3, maxSize: 7, floor: -60).emit(to: filtered) })
         #expect(plain.frames > 990 && filtered.frames > 990, "\(plain.frames) and \(filtered.frames) values")
+        // Above the band (D6): the same taps on the noise times 2¹⁰⁰, whose levels lie at the top of the range.
+        let loudPlain = CountingSink<Novelty>(), loudFiltered = CountingSink<Novelty>()
+        try expectNoAllocationsRunning(
+            Pipeline { Gain(.linear(0x1p100), ramp: 0) }.stft(frame: 2_048, hop: 512).power().melScale(bands: 128).decibels()
+                .tap { $0.onsetStrength().emit(to: loudPlain) }
+                .tap { $0.onsetStrength(lag: 3, maxSize: 7, floor: -60).emit(to: loudFiltered) })
+        #expect(loudPlain.frames > 990 && loudFiltered.frames > 990, "\(loudPlain.frames) and \(loudFiltered.frames) values")
     }
 }

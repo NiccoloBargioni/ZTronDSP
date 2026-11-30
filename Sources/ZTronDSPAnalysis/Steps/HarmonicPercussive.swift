@@ -29,7 +29,8 @@ import ZTronDSPCore
 ///   past. `.centered`: `(timeKernel − 1) / 2` frames on either side of `t`, which is what an
 ///   offline separation computes; the frame is then known that many frames late, and that
 ///   look-ahead is the latency the step declares (REAL-5). A frame keeps the time of the
-///   spectrum it describes.
+///   spectrum it describes. It settles in `timeKernel − 1` frames less its look-ahead: from
+///   then on the time median holds only frames that arrived since a start (STG-1).
 /// - After a start the first frames are filtered over the frames there are, reflected
 ///   (ACT-10). Causal, a frame comes out for every frame that goes in. Centred, the first
 ///   frame is known once its look-ahead has arrived: on magnitudes nothing is written until
@@ -59,11 +60,14 @@ public struct HarmonicPercussive: ContextDependentStep {
     public let timeKernel: Int
     /// Bins the median along frequency is taken over: odd.
     public let frequencyKernel: Int
-    /// How much the harmonic median has to exceed the percussive one by: at least 1.
+    /// How much the harmonic median has to exceed the percussive one by: at least 1, and
+    /// representable in single precision: at most `Float.greatestFiniteMagnitude`.
     public let harmonicMargin: Double
-    /// How much the percussive median has to exceed the harmonic one by: at least 1.
+    /// How much the percussive median has to exceed the harmonic one by: at least 1, and
+    /// representable in single precision: at most `Float.greatestFiniteMagnitude`.
     public let percussiveMargin: Double
-    /// The least median that counts as a value.
+    /// The least median that counts as a value: not negative, and representable in single
+    /// precision: 0, or between `Float.leastNormalMagnitude` and `Float.greatestFiniteMagnitude`.
     public let floor: Double
     /// Which frames the time median is taken over: `.causal` unless told otherwise; `.centered`
     /// declares its look-ahead as latency.
@@ -113,22 +117,32 @@ public struct HarmonicPercussive: ContextDependentStep {
     }
 
     /// The checks the step and the offline separation share: the kernels, the margins, the
-    /// floor, the mask.
-    static func check(timeKernel: Int, frequencyKernel: Int, harmonicMargin: Double, percussiveMargin: Double, floor: Double, mask: any MaskStrategy) throws(DSPError) {
+    /// floor, the mask. Returns the margins and the floor as the node uses them, in single
+    /// precision, which holds each of them exactly once it is checked (NUM-1, §9.3).
+    static func check(
+        timeKernel: Int, frequencyKernel: Int, harmonicMargin: Double, percussiveMargin: Double, floor: Double, mask: any MaskStrategy
+    ) throws(DSPError) -> (harmonicMargin: Float, percussiveMargin: Float, floor: Float) {
         for (name, kernel) in [("timeKernel", timeKernel), ("frequencyKernel", frequencyKernel)] {
             guard kernel >= 1, kernel % 2 == 1, kernel <= MedianNetwork.maximumCount else {
                 throw .invalidParameter(stage: .none, parameter: name, reason: "a median is taken over an odd number of values from 1 to \(MedianNetwork.maximumCount), not \(kernel)")
             }
         }
-        for (name, margin) in [("harmonicMargin", harmonicMargin), ("percussiveMargin", percussiveMargin)] {
-            guard margin >= 1, margin.isFinite else {
-                throw .invalidParameter(stage: .none, parameter: name, reason: "a margin is a finite factor of at least 1, not \(margin): below 1 the two masks would claim more than the spectrum holds")
-            }
-        }
+        let harmonic = try checkedMargin(harmonicMargin, named: "harmonicMargin")
+        let percussive = try checkedMargin(percussiveMargin, named: "percussiveMargin")
         guard floor >= 0, floor.isFinite else {
             throw .invalidParameter(stage: .none, parameter: "floor", reason: "the floor of the medians is finite and not negative, not \(floor)")
         }
+        let narrowFloor = try StageValidation.singlePrecision(floor, named: "floor")
         try mask.validate()
+        return (harmonic, percussive, narrowFloor)
+    }
+
+    /// A margin as the node uses it: a finite factor of at least 1, which single precision holds.
+    private static func checkedMargin(_ margin: Double, named name: String) throws(DSPError) -> Float {
+        guard margin >= 1, margin.isFinite else {
+            throw .invalidParameter(stage: .none, parameter: name, reason: "a margin is a finite factor of at least 1, not \(margin): below 1 the two masks would claim more than the spectrum holds")
+        }
+        return try StageValidation.singlePrecision(margin, named: name)
     }
 
     /// Everything that determines the node, and nothing else (F5, SWAP-1).
@@ -147,9 +161,9 @@ public struct HarmonicPercussive: ContextDependentStep {
         let implementation: Implementation
     }
 
-    /// Checks the values, makes both median filters once, so that a strategy that cannot filter a
-    /// live frame is refused here (GPU-1), and emits the node with its look-ahead as latency.
-    /// Control context; allocates.
+    /// Checks the values, makes both median filters and the mask function once, so that a strategy
+    /// that cannot filter a live frame (GPU-1) or make a mask is refused here, and emits the node
+    /// with its look-ahead as latency. Control context; allocates.
     public func lower(_ context: inout LoweringContext) throws(DSPError) {
         let environment = context.environment
         guard let bins = environment.frequencyAxis?.rowCount, bins >= 1, let featureRate = environment.featureRate, featureRate > 0 else {
@@ -157,7 +171,7 @@ public struct HarmonicPercussive: ContextDependentStep {
                 reason: "HarmonicPercussive needs the frames of a spectral scope: there is no frequency axis and no feature rate at this position", stage: context.path)
         }
         let mask = mask, median = median
-        try HarmonicPercussive.check(
+        let narrowed = try HarmonicPercussive.check(
             timeKernel: timeKernel, frequencyKernel: frequencyKernel, harmonicMargin: harmonicMargin, percussiveMargin: percussiveMargin, floor: floor,
             mask: mask)
         let isComplex: Bool
@@ -168,10 +182,13 @@ public struct HarmonicPercussive: ContextDependentStep {
         // the pipeline is attached and names this stage.
         _ = try median.makeFilter(kernel: timeKernel, binCount: bins, along: .time, implementation: requested, crossovers: crossovers)
         _ = try median.makeFilter(kernel: frequencyKernel, binCount: bins, along: .frequency, implementation: requested, crossovers: crossovers)
+        // Made once here as well, so that a strategy that cannot make a mask is refused when the
+        // pipeline is attached and names this stage (§5.11.1).
+        _ = try mask.makeMask(binCount: bins)
 
         let key = Key(
             component: component, binCount: bins, isComplex: isComplex, timeKernel: timeKernel, frequencyKernel: frequencyKernel,
-            harmonicMargin: Float(harmonicMargin), percussiveMargin: Float(percussiveMargin), floor: Float(floor), lookAhead: ahead, mask: maskBox,
+            harmonicMargin: narrowed.harmonicMargin, percussiveMargin: narrowed.percussiveMargin, floor: narrowed.floor, lookAhead: ahead, mask: maskBox,
             median: medianBox, implementation: crossovers.implementation(for: .laneExchange, size: bins, requested: requested))
         let timeKernel = timeKernel, frequencyKernel = frequencyKernel
         context.emit(.analysis(AnalysisStep(

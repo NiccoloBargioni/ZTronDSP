@@ -45,7 +45,7 @@ struct MedianOracleTests {
     @Test func theMedianIsTheMiddleOfTheSortedValues() {
         #expect(MedianOracle.median([5]) == 5 && MedianOracle.median([3, 1, 2]) == 2 && MedianOracle.median([9, 1, 8, 2, 7]) == 7)
         #expect(MedianOracle.median([4, 1, 3, 2]) == 2, "of an even number, the lower of the two in the middle")
-        #expect(MedianOracle.median([]).isNaN)
+        #expect(MedianOracle.median([]) == 0, "no values: 0 since fix cycle 1 of M5b (D2.2), no longer NaN")
         // Ties, and zeros of either sign: −0 lies below +0, as the lane exchange orders them.
         #expect(MedianOracle.median([2, 2, 1, 2, 3]) == 2)
         #expect(MedianOracle.median([-0.0, 0.0, 0.0]).sign == .plus && MedianOracle.median([-0.0, -0.0, 0.0]).sign == .minus)
@@ -85,5 +85,50 @@ struct MedianOracleTests {
         #expect(MedianOracle.filter(Self.spectrogram, rowCount: 0, kernel: 3, along: .time).isEmpty && MedianOracle.filter(Self.spectrogram, rowCount: 4, kernel: 2, along: .time).isEmpty)
         #expect(MedianOracle.filter(Self.spectrogram, rowCount: 4, kernel: 0, along: .frequency).isEmpty && MedianOracle.filter([], rowCount: 4, kernel: 3, along: .time).isEmpty)
         #expect(MedianOracle.running([[1, 2], [3]], kernel: 3).isEmpty && MedianOracle.running([[1, 2]], kernel: 4).isEmpty && MedianOracle.running([], kernel: 3).isEmpty)
+    }
+
+    // MARK: The ends of Int (fix cycle 1 of M5b, D2.2)
+
+    /// D2.2 (A-16, B-13; Verifier A's `t01OracleReflectedCountMax`, `t02OracleReflectedOthers`
+    /// and Verifier B's `t529Oracle…`): the reflection answers for every index and count an `Int`
+    /// holds, where `2 * count` used to overflow and end the process, and it is today's formula
+    /// wherever that formula has an answer.
+    @Test func theReflectionHoldsAtTheEndsOfInt() {
+        #expect(MedianOracle.reflected(-1, count: 5) == 0 && MedianOracle.reflected(5, count: 5) == 4)
+        #expect(MedianOracle.reflected(Int.max, count: Int.max) == Int.max - 1)
+        #expect(MedianOracle.reflected(Int.min, count: Int.max) == Int.max - 1)
+        #expect(MedianOracle.reflected(Int.max - 2, count: Int.max / 2) == 0)
+        #expect(MedianOracle.reflected(0, count: Int.max) == 0)
+        // The formula the oracle used before, where it does not overflow.
+        func formula(_ index: Int, _ count: Int) -> Int {
+            let period = 2 * count
+            let wrapped = ((index % period) + period) % period
+            return wrapped < count ? wrapped : period - 1 - wrapped
+        }
+        for count in 1 ... 7 {
+            for index in -25 ... 25 {
+                #expect(MedianOracle.reflected(index, count: count) == formula(index, count), "index \(index), count \(count)")
+            }
+        }
+    }
+
+    /// D2.2 (A-16, B-13; Verifier A's `t03OracleFilterKernelMax` … `t06OracleRunningOthers`): a
+    /// kernel the package's lanes do not take gives nothing, as an even one does, before any
+    /// window is allocated; the widest the lanes take still works.
+    @Test func aKernelTheLanesDoNotTakeGivesNothing() {
+        // 257 first: without the bound it is filtered, where `Int.max` stops the process.
+        #expect(MedianOracle.filter(Self.spectrogram, rowCount: 4, kernel: 257, along: .frequency).isEmpty)
+        #expect(MedianOracle.running([[1], [2]], kernel: 257).isEmpty)
+        #expect(MedianOracle.filter([], rowCount: 4, kernel: Int.max, along: .time).isEmpty)
+        #expect(MedianOracle.running([[1]], kernel: Int.max).isEmpty)
+        let widest = MedianOracle.filter(Self.spectrogram, rowCount: 4, kernel: 255, along: .time)
+        #expect(widest.count == Self.spectrogram.count && widest.allSatisfy { Self.spectrogram.contains($0) })
+        #expect(MedianOracle.running([[1], [2], [3]], kernel: 255).count == 3)
+    }
+
+    /// D2.2 (A-NB5, BL-11): the median of no values is 0, a number, and not NaN.
+    @Test func theMedianOfNothingIsZero() {
+        let nothing = MedianOracle.median([])
+        #expect(nothing == 0 && nothing.sign == .plus && !nothing.isNaN)
     }
 }

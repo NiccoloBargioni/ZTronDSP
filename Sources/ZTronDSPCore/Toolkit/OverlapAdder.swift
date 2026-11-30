@@ -12,6 +12,10 @@ import Darwin
 /// stream, until Σw² falls to the floor and the output is 0. Where the sum is at or below the
 /// floor the output is zero (NUM-1).
 ///
+/// The window is held divided by a power of two that keeps the sum of the frames that cover a
+/// sample in range, and each finished sample is multiplied by it again: exact, so every output
+/// single precision holds is unchanged, and one beyond it is ±`Float.greatestFiniteMagnitude`.
+///
 /// Threading: create and release on the control context; creating one allocates its buffers.
 /// `add` and `reset` do not allocate and belong to one thread at a time (the analysis thread).
 public final class OverlapAdder {
@@ -25,6 +29,9 @@ public final class OverlapAdder {
     @usableFromInline let windowSquared: AlignedBuffer<Float>
     @usableFromInline let accumulator: AlignedBuffer<Float>
     @usableFromInline let normaliser: AlignedBuffer<Float>
+    /// 2^c, c = ⌈log₂ S₁⌉ + 1 and at least 0, S₁ the largest sum of |w| over the frames that cover a sample: the
+    /// window is held divided by it, and each finished sample multiplied by it (CR-040 item 1).
+    @usableFromInline let restore: Float
 
     /// - Parameters:
     ///   - frameSize: the length of each frame.
@@ -46,7 +53,23 @@ public final class OverlapAdder {
         self.frameSize = frameSize
         self.hopSize = hopSize
         self.floor = floor
-        self.window = try AlignedBuffer<Float>(copying: window)
+        // S₁: the largest sum of |w| over the frames that cover one sample, in double precision.
+        var largestCover = 0.0
+        var start = 0
+        while start < hopSize {
+            var cover = 0.0
+            var index = start
+            while index < frameSize {
+                cover += Double(abs(window[index]))
+                index += hopSize
+            }
+            largestCover = Swift.max(largestCover, cover)
+            start += 1
+        }
+        let headroom = largestCover > 0 ? Swift.max(0, Int(largestCover.exponent) + (largestCover.significand > 1 ? 1 : 0) + 1) : 0
+        restore = Float(sign: .plus, exponent: headroom, significand: 1)
+        let held = Float(sign: .plus, exponent: -headroom, significand: 1)
+        self.window = try AlignedBuffer<Float>(copying: window.map { $0 * held })
         self.windowSquared = try AlignedBuffer<Float>(copying: window.map { $0 * $0 })
         self.accumulator = try AlignedBuffer<Float>(count: frameSize)
         self.normaliser = try AlignedBuffer<Float>(count: frameSize)
@@ -65,7 +88,7 @@ public final class OverlapAdder {
         var index = 0
         while index < hopSize {
             let weight = norm[index]
-            output[index] = weight > floor ? sum[index] / weight : 0
+            output[index] = weight > floor ? Swift.min(Swift.max(sum[index] / weight * restore, -Float.greatestFiniteMagnitude), Float.greatestFiniteMagnitude) : 0
             index &+= 1
         }
 
@@ -86,7 +109,8 @@ public final class OverlapAdder {
         var index = 0
         while index < remaining {
             let weight = normaliser.baseAddress[index]
-            output[index] = weight > floor ? accumulator.baseAddress[index] / weight : 0
+            output[index] = weight > floor
+                ? Swift.min(Swift.max(accumulator.baseAddress[index] / weight * restore, -Float.greatestFiniteMagnitude), Float.greatestFiniteMagnitude) : 0
             index &+= 1
         }
         reset()

@@ -20,6 +20,9 @@ final class WienerKhinchin {
     let lagCount: Int
     /// The transform length.
     let length: Int
+    /// The largest exponent of a frame's largest magnitude that is transformed as it is: the squared magnitudes, the
+    /// input of the inverse, then stay below 2⁵⁹ (CR-040 item 1).
+    private let ceiling: Int
     private let plan: any FFTPlan
     private let padded: AlignedBuffer<Float>
     private let real: AlignedBuffer<Float>
@@ -42,6 +45,8 @@ final class WienerKhinchin {
         self.frame = frame
         self.lagCount = lagCount
         length = WienerKhinchin.transformLength(frame: frame, lagCount: lagCount)
+        let bits = Int.bitWidth - (length - 1).leadingZeroBitCount
+        ceiling = Swift.min(FloatScaling.band, (57 - 2 * bits) / 2)
         guard backend.supports(length: length) else {
             throw .invalidParameter(stage: .none, parameter: "backend", reason: "\(type(of: backend)) does not transform frames of \(length) points")
         }
@@ -57,9 +62,19 @@ final class WienerKhinchin {
 
     /// The autocorrelation of the `frame` samples at `samples`: `lagCount` values into `lags`.
     /// A lag at or past the frame's length has no product and is 0.
-    func autocorrelate(_ samples: UnsafePointer<Float>, into lags: UnsafeMutablePointer<Float>) {
+    ///
+    /// Returns s: `lags` holds the lags of the frame times 2^−s, so the frame's own are the values written times
+    /// 2^(2s). It is 0 unless the frame's largest magnitude reaches 2^(ceiling + 1); s is then that magnitude's
+    /// exponent.
+    func autocorrelate(_ samples: UnsafePointer<Float>, into lags: UnsafeMutablePointer<Float>) -> Int {
         // The zeros behind the frame are never written: only the frame is copied.
-        memcpy(padded.baseAddress, samples, frame * MemoryLayout<Float>.stride)
+        let exponent = FloatScaling.exponent(ofLargestIn: samples, count: frame) ?? 0
+        let shift = exponent > ceiling ? exponent : 0
+        if shift == 0 {
+            memcpy(padded.baseAddress, samples, frame * MemoryLayout<Float>.stride)
+        } else {
+            FloatScaling.scale(samples, byPowerOfTwo: -shift, into: padded.baseAddress, count: frame)
+        }
         plan.forward(padded.baseAddress, real: real.baseAddress, imaginary: imaginary.baseAddress)
         var spectrum = DSPSplitComplex(realp: real.baseAddress, imagp: imaginary.baseAddress)
         vDSP_zvmags(&spectrum, 1, power.baseAddress, 1, vDSP_Length(length / 2 + 1))
@@ -69,5 +84,6 @@ final class WienerKhinchin {
         memcpy(lags, circular.baseAddress, known * stride)
         // Beyond the frame there is no product: exactly 0, not the round-off of the transform.
         if lagCount > known { memset(lags + known, 0, (lagCount - known) * stride) }
+        return shift
     }
 }
