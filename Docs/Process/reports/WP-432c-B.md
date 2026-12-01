@@ -2,64 +2,61 @@
 
 | Field | Value |
 |---|---|
-| Package | WP-432c — `Filter(_:)` for an `IIRSystem` or an `FIRSystem`; the FIR response stages; FIR lowering (REAL-4) and latency |
-| Lens | A — API, architecture, platform (the second lens of the row in §12) |
+| Package | WP-432c — `Filter(_:)` for `IIRSystem` and `FIRSystem`; the FIR response stages; FIR lowering |
+| Lens | A — API, architecture, platform |
 | Verifier | B, an agent; not the implementer, not Verifier A, not the integrator |
-| Revision reviewed | main tree snapshot 2026-11-17 22:50, after CR-027 |
-| Fix cycle | 0 |
-| Verdict | `blocking` |
+| Revision reviewed | main tree of 2026-11-30 after fix cycle 1 of M1, M4a, M4b, M5a, M5b and M5c (git tree 5952e996802b, checkpoint "fix-m5c"; the sources are unchanged since; the ledger and the reports of wave 4, the re-verification of M1 and M4a, are added) |
+| Fix cycle | 1 |
+| Verdict | `blocking` (B-2, B-7, B-10) |
 
 ## What was received (VER-2)
 
-- [x] The brief (`briefs/26-verifier-b-m4b.md`)
-- [x] The specification sections it cites
-- [x] The revision under review, as a checkout that can be run and modified
-- [x] The test, lint and coverage output (produced by this verifier: see `VerifierB/README.md`)
-- [x] Nothing of the other verifier's findings, and nothing of the implementer's reasoning, before this report was filed
+- [x] The brief (`53-verifier-b-m4br.md`), the fix record `fix-cycle-1-WP-418c-440.md`, my wave-2 report (read before it was replaced) and `audit-m4b-B.md`
+- [x] §6.3.3, §6.3.7, §6.3.9, REAL-4, REAL-5, ACT-8, §5.3, §5.5.2, NUM-1, VIS-1, VIS-2, API-6, PLAT-1, §12 row WP-432c; CR-018 items 2 and 11, CR-038 items 2, 5 and 8, CR-040 (its note on the kernels of M2)
+- [x] The revision, as a checkout that builds and runs (`ztdsp-27-vm4brb`)
+- [x] Test, gate and coverage output of my own runs
+- [x] Nothing of Verifier A's findings for this batch
 
 ## Acceptance checks run by the verifier (VER-3)
 
-Runs on `ztdsp-27-vm4bb`:
-
-- Debug, the whole design target: 334 tests, passed in two runs.
-- Release with the verifier's probes: 344 tests, passed.
-
 | Check | How it was run | Result |
 |---|---|---|
-| Measured response within 0.1 dB | `FilterStageTests/theMeasuredResponseOfAnIIRSystemIsItsAnalysis()`: worst 0.00018 dB. `theMeasuredResponseOfAnFIRFilterIsItsAnalysis()`: worst 0.016 dB. | pass |
-| The direct and partitioned paths agree within −100 dB | `theDirectAndThePartitionedPathAgree()`. At 255, 257, 1 025 and 2 001 taps the worst disagreement is −120.9 dB. Both paths ran, and the plan chose each by length (REAL-4). | pass |
-| Latency reported | `theLatencyOfALinearPhaseFilterIsReported()` passes. It asserts 49 samples for 100 taps, against the (K − 1)/2 = 49.5 of REAL-5. The verifier's probe (`pLensA.json`, `latencies`) gives: `LowPass(…, length: 101)` 50 samples; `length: 100` 48.99999999999999 samples, while its design states a delay of 49.5; `Filter(FIRSystem { Taps(100 values) })` also 48.99999999999999. | fails REAL-5 for an even length (finding 1) |
+| Measured response within 0.1 dB | `SystemStageTests` ("Filter and the FIR response stages (WP-432c)", 13 tests: `theMeasuredResponseOfAnIIRSystemIsItsAnalysis`, `theMeasuredResponseOfAnFIRFilterIsItsAnalysis`, …) pass in Debug, in Release and in three repetitions. With elements written outside the package, through the plan compiler (`VBLensATests`, `lensA.jsonl`): an outside IIR element (`VBOnePole(pole: 0.5)`) 3.55e-15 dB; an outside FIR element of four even taps 1.29e-7 dB (bound 0.1) | pass |
+| Direct and partitioned paths agree within −100 dB | `theDirectAndThePartitionedPathAgree`, `anFIRRunsDirectlyBelowTheCrossoverAndPartitionedFromIt` pass; my probe: a 1 024-tap outside element on 16 384 samples of seeded noise, `.native` against `.accelerate`: −124.64 dB | pass |
+| Latency reported | `theLatencyOfALinearPhaseFilterIsReported`, `aSwitchedFilterWithLatencyKeepsTheSignalAligned`, `aSwitchedEvenFilterIsBypassedThroughItsWholeSamples` pass. The environment's latency in frames, my probe (`pLensAAttach`, `lensA.jsonl`): windowed sinc of 101 taps 50.0; of 100 taps 49.49999999999999 (due 49.5, the design's own delay 49.5); `Filter(FIRSystem { Taps(100 × 0.01) })` 49.49999999999999; the outside even element 1.5 (due 1.5); the 1 024-tap element 511.50000000000006 (due 511.5) | pass |
+| NUM-1 grid (audit kind 1) | `VBGridArgumentTests`, `VBGridExtraTests`: the FIR response stages (the `windowed-sinc` entries, 120 calls, and the FIR rows among the 654 calls of the four response stages) and `Filter(_:)` over the systems of the grid; no lowering returned a value that is not finite | refusals: B-7, B-10 |
+| Range of the stage's output (signals) | `VBRangeKernels` (probe-out-5) with `o_range_kernels.py`: `Filter(FIRSystem { Taps(…) })` with taps of one sign (`[0.6, 0.6]`) and of both signs (the Savitzky–Golay weights of window 7, order 4, as Floats) | B-2 |
 
 ## Lens checklist (§11.5)
 
 - **A — API, architecture, platform.**
-  - **Names and shapes (§6.3.7).**
-    - `Filter(_:isActive:)` takes an `IIRSystem` or an `FIRSystem`, as in `Pipeline { Filter(hum); Filter(antiAlias) }`.
-    - The fluent twin is `filter`.
-    - The FIR response stages share the four names of §6.3.3.
-  - **STG-1.**
-    - Fluent modifier and `isActive:`: present.
-    - The order matrix is current.
-    - `DesignSystemFilterAfterASpectrum` fails with its sentence.
-    - Latency: finding 1.
-    - Settling time: K − 1 for the direct and the partitioned FIR (`ztd_fir.c:148`, `ztd_partitioned.c:285`).
-    - Allocation audits: `aThousandBlocksOfEachFilterAllocateNothing()` and `StockPipelineAuditTests`, in Debug and Release.
-  - **Typed errors at plan compile.**
-    - `whatMakesNoFilterIsRejectedWhenThePlanIsCompiled()`.
-    - `aTapChangeAtOneLengthKeepsThePlanAndIsCrossFaded()`.
-    - `aSwitchedFilterWithLatencyKeepsTheSignalAligned()`.
-  - **VIS-2.** `Stages/Filter.swift` (7) and `Systems/Realization.swift` (3 public declarations): all are documented with their threading context.
-  - **Gates.** `Scripts/api-digest.sh --check`, `Scripts/check-dependency-graph.sh` and `Scripts/lint-bans.sh` pass.
-  - **COV-3.** The package changes `FIRSystem.swift` (`latency(of:)`), `ResponseStages.swift` and `ResponseCore.swift` (the FIR response stages), and all three are below 97.5 % (findings 2 and 3).
+  - *§5.3 catalogue.* `FIRDesignMethod` (`.windowedSinc`, `.leastSquares`): a protocol (Strategy); an outside method lowers to the stock kernels (WP-424-B). The elements of the builders, `IIRSystemElement` and `FIRSystemElement`: protocols; outside elements run through `Filter(_:)` with the row's acceptance holding (above). `BiquadPrecision` (closed enum, CR-029) for the IIR path.
+  - *Decorator (§5.5.2).* `Filter` wraps a system value; activation and bypass wrap the stage (`aSwitchedFilterWithLatencyKeepsTheSignalAligned`).
+  - *VIS-1/VIS-2.* `Filter.swift` (7 members), `Convolve.swift` (8), `FIRSystem.swift` (25), `IIRSystem.swift` (22), `Realization.swift` (5): every public member read with its statement. `Realization.swift:72` (`singleVersusDoubleDeviation()`) says "Creates two kernels and runs them", read as its allocation statement. `SystemElements.swift` is WP-431c/d's (B-11 there).
+  - *API-6, PLAT-1, throws.* No options object; iOS 15; the two `if #available(iOS 15, *)` are in tests; no member made `throws` by fix cycle 1 (the core digest gains `LoweringContext.addLatency(_:)`, which is `throws(DSPError)` from its birth, CR-038 item 2).
+  - *The line changed:* none (lens A).
 
 ## Findings (VER-4)
 
 | # | Checklist item | Location | Evidence | Severity |
 |---|---|---|---|---|
-| 1 (B-3) | REAL-5: "Each stage reports its latency: (K − 1)/2 for a linear-phase FIR … The sum is the environment's `latency`" | `Sources/ZTronDSPDesign/Systems/FIRSystem.swift:264–272` (`latency(of:)`, "rounded down for an even `K`"); used at `Sources/ZTronDSPDesign/Systems/Realization.swift:240`; asserted at `Tests/ZTronDSPDesignTests/SystemStageTests.swift:273–275` | An even-length linear-phase FIR reports (K − 1)/2 rounded down: 49 samples for K = 100 against a delay of 49.5. That puts the environment's `latency` half a sample short. The test comment at line 273 says the same: "An even length has a delay of half a sample more than its latency says". No change request covers it, whereas CR-019 item 3 recorded the corresponding departure for the STFT. Reproduce: `latencies.fir100` (48.99999999999999) against `latencies.fir100designDelay` (49.5) in `.build/vb/probe-out/pLensA.json`, after `VerifierB/run-probes.sh`; or `ZTD_DEVICE=ztdsp-27-vm4bb Scripts/xc.sh test ZTronDSPDesignTests/FilterStageTests/theLatencyOfALinearPhaseFilterIsReported()`, which asserts 49. Resolution: report (K − 1)/2 exactly in the environment's latency, which is a `TimeInterval`; or a change request that states the rounding. | blocking |
-| 2 (B-7) | COV-3 | `Sources/ZTronDSPDesign/Systems/FIRSystem.swift:107, 117, 120, 125, 149–150, 232–235` | 91.94 % (114 of 124 lines). See WP-431d-B, finding 2. Reproduce with `VerifierB/coverage.sh gate`. | blocking |
-| 3 (B-5) | COV-3 | `Sources/ZTronDSPDesign/Stages/ResponseCore.swift:103, 108, 124, 140`; `Sources/ZTronDSPDesign/Stages/ResponseStages.swift:396, 789–791, 804` | 97.33 % and 97.25 %. See WP-432a-B, finding 1. Neither lens of this row is T; the attribution is the verifier's. | blocking |
+| B-2 (with WP-434; the defect lies in M2's direct-FIR kernel) | NUM-1; CR-040's note misdescribes the code (±∞ only "where their true output exceeds the range") | the direct-FIR kernel the stage lowers to (`.fir(taps:latency:)`, single-precision accumulation) | `Filter(FIRSystem { Taps(w) })`, `w` the Savitzky–Golay weights of window 7, order 4 as Floats, on 512 samples of ±3.4028235e38 with the signs of the weights (period 7): 146 ∞ of 512. The exact output of the realised kernel (Fraction arithmetic) lies beyond the range at 73 of them; the other 73 are ∞ where the exact output is 0.610·gfm. `o434_sg_overflow.py`: of the seven alignments, one is beyond the range (5.17e38), and a single-precision running sum overflows on the way at two others (2.08e38 exact), forward at one, backward at the other. Reproduction: `VB_PROBE_OUT=$PWD/.build/vb/probe-out-5 ZTD_DEVICE=ztdsp-27-vm4brb VerifierB/run-probes.sh "ZTronDSPDesignTests/VBRangeKernels"`, `python3 -W ignore VerifierB/oracles/o_range_kernels.py .build/vb/probe-out-5` (row "the weights' signs"), `python3 VerifierB/oracles/o434_sg_overflow.py`; rebuild afterwards | blocking |
+| B-7 (with WP-428b, 440) | §9.3 (the error is documented and names what is wrong); a result is wrong | `Systems/Realization.swift:25–59` (`spreadingGain()`), `:250–257` (the stage's refusal) | `Filter(IIRSystem { ZeroPoleGain(zeros: [−x, x/3 ± jx/7], poles: [0.5, −1/3], gain: x) })`, x = 1e80: refused "Invalid parameter sections: a coefficient of the cascade is not a finite number (at Filter[0])". The system's coefficients are finite; the spreading of the gain makes one infinite. `sections` is no argument of `Filter(_:)`. Reproduction: `VB_PROBE_OUT=$PWD/.build/vb/probe-out-3 ZTD_DEVICE=ztdsp-27-vm4brb VerifierB/run-probes.sh "ZTronDSPDesignTests/VBLensNSearch/followUps()"` → `vbnFollowUps.json`, "large", x = 1e+80 | blocking |
+| B-10 (shared; VB-CR-1 in WP-418c-B) | CR-038 item 8, "A refusal names the argument that holds the value" | `Stages/ResponseCore.swift` (the FIR response values), `Systems/Realization.swift` | `LowPass(.windowedSinc(), cutoff: 1 kHz, transition: .hertz(.nan))` (and ±∞) is refused naming `frequency`; the argument is `transition`. `Filter(_:)` names `sections` (B-7, above), which is no argument of it; its one argument is the system. The fix record names the first ("Mine: the name 'frequency'", Part 4) and pins it in tests. Reproduction: `VerifierB/run-probes.sh ZTronDSPDesignTests/VBGridArgumentTests` → `grid.jsonl` | blocking |
+| BL-2 | NUM-1; CR-040's note | the direct-FIR kernel | `Filter(FIRSystem { Taps([0.6, 0.6]) })` on a constant 3.4028235e38: 511 ∞ of 512, each where the exact output (1.2·gfm) lies beyond the range; `Filter(IIRSystem { … x = 1e70 })` on the probe's signal: ∞. Left to the owner by CR-040. | non-blocking |
+| BL-5 (shared; see WP-434-B) | RT-6 against the output the system names | `Sources/CZTronDSP/ztd_history.c:45` (`ztd_flush_state` on the input as it enters the direct FIR's history) | `Filter(FIRSystem { Taps([0.6, 0.6]) })` on constant, alternating, impulse and step signals of 1e-25, a normal Float, puts out 0.0 throughout (`extra-signals.jsonl`), where the system's output is up to 1.2e-25. RT-6 asks every kernel to set state below 10⁻²⁰ to zero at the end of each block; the history flushes the input as it is copied in, before the block's output is computed. Severity argument: confined to signals 400 dB below full scale, which RT-6 already discards from state after one block | non-blocking |
+
+## Re-verification (FIX-1), from fix cycle 1 on
+
+| Finding | Raised by this lens? | Fix confirmed, or "nothing broken in this lens's domain" | Evidence |
+|---|---|---|---|
+| B-3 (wave 2): an even-length linear-phase FIR reports its latency half a sample short (REAL-5) | yes | fixed (D1; CR-038 item 2 describes it, Proposed) | 49.49999999999999 frames for 100 taps, 1.5 for 4, 511.50000000000006 for 1 024 (above). The fix undone (`Realization.swift:306`, `mutate.py undo-B3-fraction`) fails `theLatencyOfALinearPhaseFilterIsReported()` and `aSwitchedEvenFilterIsBypassedThroughItsWholeSamples()`. Restored; identical |
+| B-7 (wave 2): COV-3, `FIRSystem.swift` at 91.94 % | yes | fixed | 100 % (125 of 125); `undo-B7-element` (:125) fails `anElementWithNoFiniteTapsIsRefusedByItsIndex()` (6 issues), `undo-B7-taps` (:133) fails `tapsThatConvolveBeyondRangeAreRefused()` (2 issues) |
+| B-5 (wave 2): COV-3, `ResponseCore.swift`, `ResponseStages.swift` | yes | fixed | 98.69 % and 100 % in my instrumented run |
+| A-2 (the same defect as B-3) | no | as B-3 | — |
+| A-B4 / CR-038 item 5 (REAL-4's crossover) | no | the pin passes | `anFIRRunsDirectlyBelowTheCrossoverAndPartitionedFromIt`; where the crossover lies was not measured by me |
+| Audit gaps: §5.3, Decorator, VIS-2 member by member, outside elements through the plan compiler | — | closed | above |
 
 ## Change requests filed (FIX-4)
 
-None by this verifier.
+VB-CR-1 (WP-418c-B) for B-10. None for B-2 and B-7 (defects of the code); if the owner keeps the direct-FIR kernel as it is, CR-040's note must say that it returns ±∞ where its true output lies inside the range.
